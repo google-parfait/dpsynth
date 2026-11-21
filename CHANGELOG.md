@@ -8,52 +8,94 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Added
 
+-   **Curated public API and subpackage layout**: Exported the core API at
+    top-level `dpsynth` (`MechanismConfig`, `CalibratedMechanism`, `Schema`,
+    `TabularSynthesizer`, `TabularMechanism`, `TabularCodec`,
+    `DataGenerationResult`, `DiscreteSynthesizer`, `DiscreteMechanism`,
+    `AIMConfig`, `DirectConfig`, `IndependentConfig`, `MSTConfig`,
+    `SWIFTConfig`, `calibrate`, `checkpoint`, `to_yaml`, `from_yaml`,
+    `with_group_size`, `generate_synthetic_data_from_marginals`) alongside
+    dedicated public subpackages `dpsynth.relational`, `dpsynth.pipeline`,
+    `dpsynth.training`, and `dpsynth.adapters` (`pydantic`, `protobuf`,
+    `pandas`, `beam`).
 -   **API stabilization (`MechanismConfig` / `CalibratedMechanism`)**: Unified
-    the mechanism lifecycle into a clean, predictable workflow: construct a
+    the mechanism lifecycle into a predictable two-stage workflow: construct a
     configuration recipe (`MechanismConfig`), bind privacy parameters via
-    `calibrate(schema, epsilon=..., delta=...)` to produce an immutable
-    `CalibratedMechanism`, and run on data. Accompanied by the new
-    `dpsynth.Schema` dataclass for attribute specs and cross-attribute
-    constraints, accepted directly by `calibrate()` and `configure()` to enable
-    reusable presets decoupled from individual datasets.
--   **Relational (multi-table) synthesis**: Exposed `MultiTableConfig`,
-    `MultiTableMechanism`, and `ForeignKeyRelation` at top-level API (`dpsynth`
-    and `dpsynth.relational`). Enables private synthesis of relational databases
-    with foreign-key integrity (`ForeignKeyRelation`), including an end-to-end
-    California Census housing example.
--   **Nested tabular synthesis**: Added `NestedTabularSynthesizer` for
-    typed/nested tabular data where records share common attributes but have
-    type-specific sub-schemas, using a two-model shared/per-type architecture.
--   **YAML serialization**: New `dpsynth.serialize` module with
-    `dpsynth.to_yaml()` and `dpsynth.from_yaml()` for human-readable
-    serialization of mechanism configs, calibration results, and
-    `dp_accounting.DpEvent` objects.
--   **Composition-over-inheritance architecture**: Refactored discrete mechanism
-    implementations to improve code-reuse while ensuring mechanism
-    implementations can be verified in isolation (without understanding and
-    traversing complex inheritance hierarchies).
--   **`calibrate()` enhancements (schema, Poisson sampling, user bounding)**:
-    `MechanismConfig.calibrate()` now accepts an optional `schema` (or
-    `domain`), `poisson_sampling_prob` (accounting for subsampling amplification
-    via PLD/RDP), and `max_records_per_user` (scaling sensitivity for
-    user-level differential privacy).
--   **Synthetic text generation example**: Added end-to-end `finetune_pubmed.py`
-    example demonstrating DP fine-tuning for synthetic text generation using JAX
-    Privacy under the hood.
--   **Tabular Transformer synthesizer (experimental)**: Added an experimental
-    generative Tabular Transformer in Flax NNX
-    (`dpsynth.experimental.synthetic_transformer`). It trains an autoregressive
-    causal Transformer over tabular attributes using DP-SGD powered by JAX
-    Privacy (`DPTrainer`), and implements DPSynth's `CalibratedMechanism`
-    interface to plug directly into `TabularSynthesizer`.
--   **JAX acceleration & column compression**: Optional `use_jax_for_bincount`
-    and `use_jax_for_generation` flags in `TabularConfig` / `DiscreteConfig`
-    greatly improving efficiency over the default numpy implementations in very
-    large scale settings.
--   **`compress_columns` in `TabularConfig`**: Automatically compresses rare
-    categories (< 3σ) for categorical columns not present in constraints.
+    `dpsynth.calibrate(config, schema, epsilon=..., delta=...)` to produce an
+    immutable `CalibratedMechanism`, and run on data. Added `dpsynth.Schema`
+    for attribute specs and cross-attribute constraints, and `Workload` for
+    configuring target marginal queries at calibration time.
+-   **Privacy and auditing reports**: Added `dpsynth.PrivacyReport`,
+    `dpsynth.AuditReport`, and `dpsynth.TradeOffCurve` for computing formal
+    privacy profiles (`epsilon`/`delta`, GDP estimate, trade-off curves) and
+    empirical canary auditing summaries.
+-   **Relational (multi-table) synthesis**: Exposed `MultiTableSynthesizer`,
+    `MultiTableMechanism`, and `ForeignKeyRelation` at top-level `dpsynth` and
+    `dpsynth.relational` for synthesizing multi-table databases with foreign-key
+    integrity, including an end-to-end California Census housing example.
+-   **Nested tabular synthesis (experimental)**: Added
+    `NestedTabularSynthesizer` and `NestedTabularMechanism` in
+    `dpsynth.experimental.nested` for typed/nested tabular data with shared and
+    per-type schemas.
+-   **YAML serialization**: Added `dpsynth.to_yaml()` and `dpsynth.from_yaml()`
+    for human-readable serialization of domains, schemas, mechanism configs,
+    calibrated mechanisms, privacy reports, and `dp_accounting.DpEvent` objects.
+-   **Composition-over-inheritance architecture**: Refactored base discrete
+    mechanism implementations into self-contained modules under
+    `dpsynth/statistical/base/` to improve readability and simplify DP auditing.
+-   **`calibrate()` enhancements**: `dpsynth.calibrate()` now supports
+    `poisson_sampling_prob` (subsampling amplification via PLD/RDP),
+    `group_size` (group/user-level sensitivity scaling via
+    `dpsynth.with_group_size`), and `delta_split`.
+-   **Training and text synthesis (`dpsynth.training`)**: Consolidated DP-SGD
+    training APIs (`DPTrainer`, `DPTrainerConfig`, `DPFineTuner`,
+    `DPFineTunerConfig`, and `TabularTransformerConfig`) backed by JAX Privacy,
+    plus runnable examples (`examples/finetune_text.py`,
+    `examples/tabular_transformer.py`, `examples/annotate_text.py`).
+-   **Scalable pipeline and post-processing examples**: Curated the
+    `dpsynth.pipeline` subpackage and added standalone example scripts
+    (`examples/tabular_synthesis.py`, `examples/discrete_synthesis.py`,
+    `examples/postprocess_marginals.py`,
+    `examples/pipeline_tabular_synthesis.py`).
+-   **Domain adapters**: Added `dpsynth.adapters.pandas.infer_domain` and
+    `dpsynth.adapters.beam.execute` alongside `dpsynth.adapters.pydantic` and
+    `dpsynth.adapters.protobuf`.
+-   **JAX acceleration and column compression**: Added `use_jax_for_bincount`,
+    `use_jax_for_generation`, and `compress_columns` options to
+    `TabularSynthesizer` / `DiscreteSynthesizer`.
+
+### Changed
+
+-   **Synthesizer naming and `base_mechanism` field**: Renamed top-level
+    synthesizer classes to `*Synthesizer` (`TabularSynthesizer`,
+    `DiscreteSynthesizer`, `MultiTableSynthesizer`, `NestedTabularSynthesizer`)
+    and unified their inner mechanism field to `base_mechanism` (replacing
+    `discrete_mechanism` on `TabularSynthesizer` / `MultiTableSynthesizer` and
+    `mechanism` on `DiscreteSynthesizer`), retaining `*Config` aliases for
+    backwards compatibility.
+-   **Breaking**: Reorganized internal modules into `dpsynth.core` and
+    `dpsynth.statistical` (removing `dpsynth.local_mode`,
+    `dpsynth.discrete_mechanisms`, `dpsynth.data_generation_v3`, and
+    `dpsynth.data_generation`). Callers should import from top-level `dpsynth`
+    or the curated public subpackages (`dpsynth.pipeline`, `dpsynth.relational`,
+    `dpsynth.training`, `dpsynth.adapters.*`).
+-   **PyPI packaging**: Replaced VCS `git+https://` dependency URLs in
+    `pyproject.toml` with PyPI release constraints for `dp-accounting`, `mbi`,
+    `jax-privacy`, and `google-tunix`, removed unused `fancyflags`, relaxed the
+    `jax` pin, and restricted wheel discovery to `dpsynth*`.
+
+### Removed
+
+-   **Breaking**: Removed deprecated pre-0.5.0 shims and legacy helpers:
+    `dpsynth.text` (use `dpsynth.training`), `MechanismConfig.calibrate()` (use
+    `dpsynth.calibrate()`), `TabularSynthesizer.domains` (pass schema to
+    `configure()` / `calibrate()`), `dpsynth.core.domain.{to,from}_yaml_file`
+    (use `dpsynth.{to,from}_yaml`), the `dpsynth.domain` module alias, stale
+    pre-0.5.0 example notebooks, and unused v2 domain-compression helpers.
 
 ### Fixed
 
@@ -67,9 +109,10 @@ and this project adheres to
     deletes `checkpoint_dir / run_id` upon normal exit by default
     (`cleanup=True`, [#289](https://github.com/google-parfait/dpsynth/issues/289)).
 -   **Non-numeric cells in numerical columns**: Vectorized numerical
-    initialization and discretization in `local_mode` and `dpsynth.relational`
-    now standardize object-dtype arrays containing non-numeric strings or `None`
-    instead of raising a data-dependent `ValueError` or `TypeError`
+    initialization and discretization in `dpsynth.statistical` and
+    `dpsynth.relational` now standardize object-dtype arrays containing
+    non-numeric strings or `None` instead of raising a data-dependent
+    `ValueError` or `TypeError`
     ([#288](https://github.com/google-parfait/dpsynth/issues/288)).
 
 ### Internal / Cleanups

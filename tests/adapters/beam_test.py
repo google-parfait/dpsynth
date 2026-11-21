@@ -386,7 +386,7 @@ class ExecuteTest(parameterized.TestCase):
     }
 
   def test_end_to_end_generates_synthetic_data(self):
-    mech = dpsynth.TabularConfig().configure(self._domains(), budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(self._domains(), budget=100.0)
     rows = [
         ('r', 's'),
         ('g', 'm'),
@@ -407,7 +407,7 @@ class ExecuteTest(parameterized.TestCase):
         'age': dpsynth.NumericalAttribute(min_value=0, max_value=100),
         'grade': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
     }
-    mech = dpsynth.TabularConfig().configure(domains, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
     rng_data = np.random.default_rng(0)
     rows = [
         (
@@ -445,7 +445,7 @@ class ExecuteTest(parameterized.TestCase):
         'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y']),
         'b': dpsynth.CategoricalAttribute(possible_values=['p', 'q', 'r']),
     }
-    mech = dpsynth.TabularConfig(discrete_mechanism=mechanism).configure(
+    mech = dpsynth.TabularSynthesizer(base_mechanism=mechanism).configure(
         domains, budget=100.0
     )
     rows = [
@@ -465,7 +465,7 @@ class ExecuteTest(parameterized.TestCase):
   def test_total_count_matches_input_under_high_budget(self):
     """With negligible noise, synthetic row count matches the input (F2)."""
     domains = {'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y'])}
-    mech = dpsynth.TabularConfig().configure(domains, budget=1e8)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=1e8)
     rows = [('x',), ('y',)] * 150  # 300 rows.
 
     result = beam_adapter.execute(
@@ -476,7 +476,7 @@ class ExecuteTest(parameterized.TestCase):
 
   def test_num_rows_overrides_generated_count(self):
     domains = {'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y'])}
-    mech = dpsynth.TabularConfig().configure(domains, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
     rows = [('x',), ('y',)] * 150  # 300 input rows.
 
     result = beam_adapter.execute(
@@ -496,7 +496,7 @@ class ExecuteTest(parameterized.TestCase):
         impossible_combinations=[('a0', 'b1')],
     )
     schema = dpsynth.Schema(domains, constraints=(constraint,))
-    mech = dpsynth.TabularConfig().configure(schema, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(schema, budget=100.0)
     # The data never contains (a0, b1). Without enforcement, independent
     # (a, b) marginals would put ~25% of mass on that cell; forwarding the
     # constraint suppresses it to a few percent (mbi's constrained sampling
@@ -522,7 +522,7 @@ class ExecuteTest(parameterized.TestCase):
         'm': dpsynth.CategoricalAttribute(possible_values=['c', 'd']),
         'a': dpsynth.CategoricalAttribute(possible_values=['e', 'f']),
     }
-    mech = dpsynth.TabularConfig().configure(domains, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
     rows = [
         ('a', 'c', 'e'),
         ('b', 'd', 'f'),
@@ -537,7 +537,7 @@ class ExecuteTest(parameterized.TestCase):
   def test_honors_temp_location(self):
     domains = {'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y'])}
     temp_dir = self.create_tempdir().full_path
-    mech = dpsynth.TabularConfig().configure(domains, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
     rows = [('x',), ('y',)] * 50
 
     result = beam_adapter.execute(
@@ -553,7 +553,7 @@ class ExecuteTest(parameterized.TestCase):
   def test_checkpointing(self):
     domains = {'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y'])}
     ckpt_dir = self.create_tempdir().full_path
-    mech = dpsynth.TabularConfig(use_jax_for_generation=True).configure(
+    mech = dpsynth.TabularSynthesizer(use_jax_for_generation=True).configure(
         domains, budget=100.0
     )
     rows = [('x',), ('y',)] * 50
@@ -598,7 +598,7 @@ class ExecuteTest(parameterized.TestCase):
 
   def _single_col_mech(self):
     domains = {'a': dpsynth.CategoricalAttribute(possible_values=['x', 'y'])}
-    return dpsynth.TabularConfig().configure(domains, budget=100.0)
+    return dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
 
   def _spy_mkdtemp(self):
     """Returns (created_paths_list, patched_mkdtemp) recording our temp dirs.
@@ -647,7 +647,7 @@ class ExecuteTest(parameterized.TestCase):
     options = pipeline_options.PipelineOptions(
         flags=['--runner=DirectRunner', '--job_name=my-job']
     )
-    mech = dpsynth.TabularConfig().configure(domains, budget=100.0)
+    mech = dpsynth.TabularSynthesizer().configure(domains, budget=100.0)
     rows = [('x',), ('y',)] * 50
     seen_options = []
     real_pipeline = beam.Pipeline
@@ -683,7 +683,7 @@ class ExecuteTest(parameterized.TestCase):
     }
     rng = np.random.default_rng(0)
 
-    mech_compress = dpsynth.TabularConfig(compress_columns=True).configure(
+    mech_compress = dpsynth.TabularSynthesizer(compress_columns=True).configure(
         domains, budget=10.0
     )
     with self.assertRaisesRegex(ValueError, 'compress_columns'):

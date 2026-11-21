@@ -229,8 +229,8 @@ data or already discretized into integers:
 
 | Level | Configuration Class | Domain Representation | Input Data |
 | :--- | :--- | :--- | :--- |
-| Arbitrary Tabular | `dpsynth.TabularConfig` | `dpsynth.Schema` | Mixed-type tabular data (such as a Pandas DataFrame) |
-| Pre-Discretized | `dpsynth.DiscreteConfig` | `mbi.Domain` | Integer-encoded dataset (`mbi.Dataset`) or marginals (`mbi.CliqueVector`) |
+| Arbitrary Tabular | `dpsynth.TabularSynthesizer` | `dpsynth.Schema` | Mixed-type tabular data (such as a Pandas DataFrame) |
+| Pre-Discretized | `dpsynth.DiscreteSynthesizer` | `mbi.Domain` | Integer-encoded dataset (`mbi.Dataset`) or marginals (`mbi.CliqueVector`) |
 
 For mixed-type datasets containing numbers, known categories, and open-set
 strings, pass a schema (or attribute domain dictionary) to a tabular
@@ -255,12 +255,12 @@ import mbi
 # 1. Arbitrary tabular level: attribute domains bundled in a Schema
 tabular_domain = dpsynth.Schema(domains)
 tabular_mech = dpsynth.calibrate(
-    dpsynth.TabularConfig(), tabular_domain, epsilon=1.0, delta=1e-5
+    dpsynth.TabularSynthesizer(), tabular_domain, epsilon=1.0, delta=1e-5
 )
 
 # 2. Pre-discretized level: integer cardinalities in an mbi.Domain
 discrete_domain = mbi.Domain(["age", "tier", "city"], [32, 2, 50])
 discrete_mech = dpsynth.calibrate(
-    dpsynth.DiscreteConfig(), discrete_domain, epsilon=1.0, delta=1e-5
+    dpsynth.DiscreteSynthesizer(), discrete_domain, epsilon=1.0, delta=1e-5
 )
 ```

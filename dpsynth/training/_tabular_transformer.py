@@ -170,7 +170,7 @@ class TabularTransformer(api.CalibratedMechanism):
   """Differentially private tabular generator via generative Transformer.
 
   This class implements the dpsynth CalibratedMechanism interface, making it
-  directly compatible with TabularConfig.
+  directly compatible with TabularSynthesizer.
   """
 
   config: TabularTransformerConfig

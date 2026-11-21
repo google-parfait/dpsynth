@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Autoregressive Transformer synthesis inside the TabularConfig workflow.
+"""Autoregressive Transformer synthesis inside the TabularSynthesizer workflow.
 
 Demonstrates how a neural generative model trained with BandMF plugs directly
-into ``TabularConfig`` as a drop-in replacement for marginal-based mechanisms.
-The outer tabular wrapper handles schema encoding and decoding while an
-autoregressive Transformer learns sequential dependencies across columns, making
-it well suited for ordered event sequences such as the UCI MSNBC clickstream
-dataset (303,139 user sessions padded to 16 page-category steps).
+into ``TabularSynthesizer`` as a drop-in replacement for marginal-based
+mechanisms. The outer tabular wrapper handles schema encoding and decoding while
+an autoregressive Transformer learns sequential dependencies across columns,
+making it well suited for ordered event sequences such as the UCI MSNBC
+clickstream dataset (303,139 user sessions padded to 16 page-category steps).
 """
 
 from __future__ import annotations
@@ -70,15 +70,15 @@ def main(cfg: Config) -> None:
       num_iterations=500,
       learning_rate=3e-3,
   )
-  tabular_cfg = dpsynth.TabularConfig(
-      discrete_mechanism=transformer_config,
+  tabular_synth = dpsynth.TabularSynthesizer(
+      base_mechanism=transformer_config,
       # TabularTransformer does not use 1-way initial measurements, and MSNBC
       # has only closed-domain categorical columns, so reserve almost all of
       # the privacy budget for training the Transformer.
       init_budget_fraction=1e-8,
   )
   mechanism = dpsynth.calibrate(
-      tabular_cfg, schema, epsilon=cfg.epsilon, delta=cfg.delta
+      tabular_synth, schema, epsilon=cfg.epsilon, delta=cfg.delta
   )
 
   # Load the private dataset and run the calibrated mechanism.

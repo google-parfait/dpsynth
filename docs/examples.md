@@ -38,7 +38,7 @@ custom dataset paths and privacy budgets.
 | [pipeline_tabular_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/pipeline_tabular_synthesis.py) | Tabular | Distributed Beam pipeline synthesis | UCI Adult |
 | [discrete_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/discrete_synthesis.py) | Discrete | Integer arrays or precomputed marginals | 1940 US Census |
 | [postprocess_marginals.py](https://github.com/google-parfait/dpsynth/blob/main/examples/postprocess_marginals.py) | Discrete / Tabular | Post-processing external DP marginals | 1940 US Census |
-| [tabular_transformer.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_transformer.py) | Sequence / Tabular | Neural Transformer in TabularConfig | MSNBC Clickstream |
+| [tabular_transformer.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_transformer.py) | Sequence / Tabular | Neural Transformer in TabularSynthesizer | MSNBC Clickstream |
 | [finetune_text.py](https://github.com/google-parfait/dpsynth/blob/main/examples/finetune_text.py) | Free-Form Text | DP LLM fine-tuning and auditing | PubMed Abstracts |
 | [annotate_text.py](https://github.com/google-parfait/dpsynth/blob/main/examples/annotate_text.py) + [tabular_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_synthesis.py) | Text to Tabular | Structured insights from unstructured text | WildChat |
 
@@ -221,12 +221,3 @@ python tabular_synthesis.py \
     --input_path=datasets/wildchat_features.parquet \
     --domain_path=datasets/wildchat_domain.yaml
 ```
-
-## Interactive Notebooks
-
-If you prefer an interactive walkthrough in Jupyter or Colab, start with
-[quickstart.ipynb](https://github.com/google-parfait/dpsynth/blob/main/examples/quickstart.ipynb)
-for a concise tour of the DataFrame API, or explore
-[detailed_example_theory_and_in_memory_api.ipynb](https://github.com/google-parfait/dpsynth/blob/main/examples/detailed_example_theory_and_in_memory_api.ipynb)
-for a deeper dive into domain specification, structural constraints, and privacy
-accounting.

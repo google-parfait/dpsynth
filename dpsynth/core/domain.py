@@ -47,16 +47,9 @@ from collections.abc import Iterator, Mapping, Sequence
 import dataclasses
 import functools
 import math
-import pathlib
-
 from typing import Any, Literal, TypeAlias
-import warnings
 
-from absl import logging
 import numpy as np
-import yaml
-
-PathType = pathlib.Path
 
 CategoricalValue: TypeAlias = bool | int | str
 
@@ -355,53 +348,3 @@ class Schema:
 
   def items(self):
     return self.attributes.items()
-
-
-def to_yaml_file(domain: Mapping[str, AttributeType], filepath: str | PathType):
-  """Writes a dictionary of Attribute objects to a YAML file."""
-  warnings.warn(
-      '`dpsynth.domain.to_yaml_file` is deprecated. Use `dpsynth.to_yaml` '
-      'instead.',
-      DeprecationWarning,
-      stacklevel=2,
-  )
-  yaml_data = {}
-  for name, attr_obj in domain.items():
-    attr_data = dataclasses.asdict(attr_obj)
-    attr_data['type'] = attr_obj.__class__.__name__
-    yaml_data[name] = attr_data
-  with open(filepath, 'w') as f:
-    yaml.dump(yaml_data, f, default_flow_style=False)
-
-
-def from_yaml_file(filepath: str | PathType) -> Mapping[str, AttributeType]:
-  """Reads a dictionary of Attribute objects from a YAML file."""
-  warnings.warn(
-      '`dpsynth.domain.from_yaml_file` is deprecated. Use `dpsynth.from_yaml` '
-      'instead.',
-      DeprecationWarning,
-      stacklevel=2,
-  )
-  with open(filepath, 'r') as f:
-    yaml_data = yaml.safe_load(f)
-  domain = {}
-
-  for name, attr_data in yaml_data.items():
-    attr_type = attr_data.pop('type', None)
-    if attr_type is None:
-      logging.warning(
-          'Field "type" missing in domain YAML; re-save using `to_yaml_file`.'
-          'In the future, missing this field will raise an error.'
-      )
-    if 'possible_values' in attr_data:
-      domain[name] = CategoricalAttribute(**attr_data)
-    elif 'min_value' in attr_data:
-      domain[name] = NumericalAttribute(**attr_data)
-    elif 'max_tokens' in attr_data:
-      domain[name] = FreeFormTextAttribute(**attr_data)
-    elif 'default_value' in attr_data or not attr_data:
-      domain[name] = OpenSetCategoricalAttribute(**attr_data)
-    else:
-      raise ValueError(f'Invalid YAML data for attribute: {name}')
-
-  return domain
