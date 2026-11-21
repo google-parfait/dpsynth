@@ -22,7 +22,6 @@ import dataclasses
 import functools
 import math
 import os
-import sys
 import typing
 from unittest import mock
 
@@ -238,13 +237,6 @@ class GemmaModelTest(absltest.TestCase):
         model._resolve_path('gs://bucket/lora_ckpt'),
         model.epath.Path('gs://bucket/lora_ckpt'),
     )
-
-  def test_deprecated_text_subpackage_reexports(self):
-    sys.modules.pop('dpsynth.text', None)
-    with self.assertWarnsRegex(DeprecationWarning, 'dpsynth.training'):
-      import dpsynth.text  # pylint: disable=g-import-not-at-top
-    self.assertIs(dpsynth.text.DPFineTuner, dp_sft.DPFineTuner)
-    self.assertIs(dpsynth.text.DPTrainer, dp_sft.DPTrainer)
 
   def test_load_gemma_sequence_model_and_loss_fn(self):
     tiny_model = _make_tiny_lora_model()

@@ -70,7 +70,7 @@ To resolve this, DPSynth strictly decouples the immutable **recipe**
 | **Data Dependencies** | None (independent of data & budget) | Bound to domain & concrete budget |
 | **Privacy Parameters** | None (holds only budget fractions) | Fully concrete ($\sigma$, thresholds) |
 | **Serialization** | Fully serializable to/from YAML | Runtime only (not serialized) |
-| **Interface** | `.configure()`, `.calibrate()` | `dp_event`, `__call__(rng, data)` |
+| **Interface** | `.configure()` | `dp_event`, `__call__(rng, data)` |
 
 By enforcing this separation:
 
@@ -120,7 +120,7 @@ serialized to disk via `dpsynth.to_yaml(config)`.
 
 In Step 2, the configuration recipe is bound to a specific domain and
 target $(\varepsilon, \delta)$-DP budget via
-{meth}`~dpsynth.MechanismConfig.calibrate`:
+{func}`~dpsynth.calibrate`:
 
 1.  **A Domain/Schema**: Specifies attribute classifications (categorical,
     numerical, open-set), value domains, and cross-attribute constraints.
@@ -140,7 +140,7 @@ schema = dpsynth.Schema({
 })
 
 # Calibrate to target (epsilon, delta)-DP:
-calibrated = config.calibrate(schema, epsilon=1.0, delta=1e-5)
+calibrated = dpsynth.calibrate(config, schema, epsilon=1.0, delta=1e-5)
 ```
 
 ### Step 3: Run on Sensitive Data

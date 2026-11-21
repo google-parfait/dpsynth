@@ -45,7 +45,7 @@ class Config:
 
   Attributes:
     input_path: Path to an mbi.CliqueVector or mbi.Dataset .npz archive.
-    config_path: Optional YAML path to a serialized DiscreteConfig.
+    config_path: Optional YAML path to a serialized DiscreteSynthesizer.
     output_dir: Directory where synthetic data and privacy report are written.
     epsilon: Target differential privacy epsilon.
     delta: Target differential privacy delta.
@@ -61,7 +61,7 @@ class Config:
 
 
 def main(argv: Sequence[str]) -> None:
-  """Calibrates DiscreteConfig and synthesizes discrete records."""
+  """Calibrates DiscreteSynthesizer and synthesizes discrete records."""
   cfg = simple_parsing.parse(Config, args=argv[1:])
   logging.set_verbosity(logging.INFO)
   jax.config.update('jax_enable_x64', True)
@@ -73,14 +73,16 @@ def main(argv: Sequence[str]) -> None:
   # Configure and calibrate the DP discrete synthesis mechanism, restricting
   # candidate selection to supporting marginals when given a CliqueVector.
   workload = data.cliques if isinstance(data, mbi.CliqueVector) else None
-  discrete_cfg = dpsynth.DiscreteConfig(
-      mechanism=dpsynth.SWIFTConfig(workload=workload),
+  discrete_synth = dpsynth.DiscreteSynthesizer(
+      base_mechanism=dpsynth.SWIFTConfig(workload=workload),
       use_jax_for_generation=True,
   )
   if cfg.config_path is not None:
-    discrete_cfg = dpsynth.from_yaml(cfg.config_path, dpsynth.DiscreteConfig)
+    discrete_synth = dpsynth.from_yaml(
+        cfg.config_path, dpsynth.DiscreteSynthesizer
+    )
   mechanism = dpsynth.calibrate(
-      discrete_cfg, epsilon=cfg.epsilon, delta=cfg.delta
+      discrete_synth, epsilon=cfg.epsilon, delta=cfg.delta
   )
 
   rng = np.random.default_rng(cfg.seed)

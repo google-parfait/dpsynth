@@ -321,7 +321,7 @@ class OpenSetCategoricalInitializerTest(absltest.TestCase):
   def test_calibrate(self):
     attr = dpsynth.OpenSetCategoricalAttribute(default_value='<OOD>')
     config = initialization.OpenSetInitializerConfig()
-    calibrated = config.calibrate(attr, epsilon=1.0, delta=1e-5)
+    calibrated = dpsynth.calibrate(config, attr, epsilon=1.0, delta=1e-5)
     self.assertAlmostEqual(calibrated.delta, 5e-6)
     self.assertGreater(calibrated.sigma, 0.0)
 

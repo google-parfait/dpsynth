@@ -403,8 +403,8 @@ class PydanticTest(absltest.TestCase):
     domains = pydantic_api.infer_domain(SupportedModel)
     rows = [pydantic_api.to_tuple(r, schema=domains) for r in real_data]
     df = pd.DataFrame(rows, columns=list(domains))
-    synth = dpsynth.TabularConfig().calibrate(
-        domains, epsilon=epsilon, delta=delta
+    synth = dpsynth.calibrate(
+        dpsynth.TabularConfig(), domains, epsilon=epsilon, delta=delta
     )
     synthetic_df = synth(np.random.default_rng(), df).synthetic_data
     synthetic_records = [
@@ -443,8 +443,8 @@ class PydanticTest(absltest.TestCase):
     domains = pydantic_api.infer_domain(ModelForNumericalDefaults)
     rows = [pydantic_api.to_tuple(r, schema=domains) for r in real_data]
     df = pd.DataFrame(rows, columns=list(domains))
-    synth = dpsynth.TabularConfig().calibrate(
-        domains, epsilon=epsilon, delta=delta
+    synth = dpsynth.calibrate(
+        dpsynth.TabularConfig(), domains, epsilon=epsilon, delta=delta
     )
     synthetic_df = synth(np.random.default_rng(), df).synthetic_data
     synthetic_records = [
@@ -485,8 +485,8 @@ class PydanticTest(absltest.TestCase):
     domains = pydantic_api.infer_domain(ModelForCategorical)
     rows = [pydantic_api.to_tuple(r, schema=domains) for r in real_data]
     df = pd.DataFrame(rows, columns=list(domains))
-    synth = dpsynth.TabularConfig().calibrate(
-        domains, epsilon=epsilon, delta=delta
+    synth = dpsynth.calibrate(
+        dpsynth.TabularConfig(), domains, epsilon=epsilon, delta=delta
     )
     synthetic_df = synth(np.random.default_rng(), df).synthetic_data
     synthetic_records = [

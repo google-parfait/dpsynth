@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 from typing import Any
@@ -22,15 +23,14 @@ from absl.testing import absltest
 from absl.testing import parameterized
 import dp_accounting
 import dpsynth
-from dpsynth.statistical import _tabular
 from dpsynth.statistical import initialization
 import mbi
 import numpy as np
 import pandas as pd
 
-TabularConfig = functools.partial(
-    dpsynth.TabularConfig,
-    discrete_mechanism=dpsynth.MSTConfig(pgm_iters=100),
+TabularSynthesizer = functools.partial(
+    dpsynth.TabularSynthesizer,
+    base_mechanism=dpsynth.MSTConfig(pgm_iters=100),
 )
 
 
@@ -89,12 +89,12 @@ def _mixed_workload_mechanism_baseline_errors(
   rng = np.random.default_rng(0)
   data, domains = _make_mixed_data(rng, n=1000)
 
-  mechanism_synth = TabularConfig(
-      discrete_mechanism=config,
+  mechanism_synth = TabularSynthesizer(
+      base_mechanism=config,
       numerical_bins=numerical_bins,
   )
-  baseline_synth = TabularConfig(
-      discrete_mechanism=baseline_config,
+  baseline_synth = TabularSynthesizer(
+      base_mechanism=baseline_config,
       numerical_bins=numerical_bins,
   )
 
@@ -135,7 +135,7 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame({'A': ['a', 'b', 'c'], 'B': ['x', 'y', 'z']})
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
     synthetic_df = calibrated(rng, df).synthetic_data
     self.assertIsInstance(synthetic_df, pd.DataFrame)
     self.assertListEqual(synthetic_df.columns.tolist(), ['A', 'B'])
@@ -147,7 +147,7 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame({'A': [5, 5, 0], 'B': [5, -10, -5]}, dtype=float)
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
     synthetic_df = calibrated(rng, df).synthetic_data
     self.assertListEqual(synthetic_df.columns.tolist(), ['A', 'B'])
     for col, attr in domains.items():
@@ -162,7 +162,9 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame({'A': ['a', 'b', 'c'], 'B': [1.0, 5.0, 10.0]})
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0, delta=1e-5)
+    calibrated = TabularSynthesizer().configure(
+        domains, budget=100.0, delta=1e-5
+    )
     synthetic_df = calibrated(rng, df).synthetic_data
     self.assertIsInstance(synthetic_df, pd.DataFrame)
     self.assertListEqual(synthetic_df.columns.tolist(), ['A', 'B'])
@@ -182,8 +184,8 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame({'A': ['a', 'b', 'c'], 'B': ['x', 'y', 'z']})
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().calibrate(
-        domains, epsilon=epsilon, delta=delta
+    calibrated = dpsynth.calibrate(
+        TabularSynthesizer(), domains, epsilon=epsilon, delta=delta
     )
     result = calibrated(rng, df)
     self.assertIsInstance(result.codec, dpsynth.TabularCodec)
@@ -196,14 +198,14 @@ class DataGenerationV3Test(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b']),
         'text': dpsynth.FreeFormTextAttribute(max_tokens=128),
     }
-    v3 = TabularConfig()
+    v3 = TabularSynthesizer()
     with self.assertRaises(Exception):
       v3.configure(domains, budget=1.0)
 
   def test_raises_when_not_calibrated(self):
     df = pd.DataFrame({'A': ['a', 'b', 'c']})
     rng = np.random.default_rng(0)
-    v3: Any = TabularConfig()
+    v3: Any = TabularSynthesizer()
     with self.assertRaises(Exception):
       v3(rng, df)
 
@@ -213,27 +215,17 @@ class DataGenerationV3Test(parameterized.TestCase):
             possible_values=['a', 'b', 'c'], out_of_domain_index=0
         ),
     }
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
     self.assertIsInstance(calibrated.dp_event, dp_accounting.ComposedDpEvent)
 
   def test_calibrate_domain_positional_only(self):
     domains = {
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
     }
-    config = TabularConfig()
-    # Passing domain positionally works via both method and top-level function.
-    with self.assertWarnsRegex(
-        DeprecationWarning,
-        'MechanismConfig.calibrate is deprecated. Use dpsynth.calibrate'
-        ' instead.',
-    ):
-      calibrated = config.calibrate(domains, epsilon=1.0, delta=1e-5)
+    config = TabularSynthesizer()
+    calibrated = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertIsNotNone(calibrated)
-    calibrated_top = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
-    self.assertEqual(calibrated.dp_event, calibrated_top.dp_event)
     # Passing domain as keyword argument raises TypeError.
-    with self.assertRaises(TypeError):
-      config.calibrate(domain=domains, epsilon=1.0, delta=1e-5)  # pyrefly: ignore[unexpected-keyword]
     with self.assertRaises(TypeError):
       dpsynth.calibrate(config, domain=domains, epsilon=1.0, delta=1e-5)  # pyrefly: ignore[unexpected-keyword]
 
@@ -243,7 +235,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': dpsynth.OpenSetCategoricalAttribute(),
         'C': dpsynth.CategoricalAttribute(possible_values=['x', 'y']),
     }
-    config = TabularConfig()
+    config = TabularSynthesizer()
     calibrated = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertAlmostEqual(calibrated.initializers['A'].delta, 2.5e-6)
     self.assertAlmostEqual(calibrated.initializers['B'].delta, 2.5e-6)
@@ -282,7 +274,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': ['x', 'y', 'x'],
     })
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
     result = calibrated(rng, df)
     self.assertIsInstance(result.synthetic_data, pd.DataFrame)
     self.assertListEqual(result.synthetic_data.columns.tolist(), ['A', 'B'])
@@ -302,7 +294,9 @@ class DataGenerationV3Test(parameterized.TestCase):
         'openset': ['alpha', None, 'beta', np.nan, 42],
     })
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0, delta=1e-5)
+    calibrated = TabularSynthesizer().configure(
+        domains, budget=100.0, delta=1e-5
+    )
     result = calibrated(rng, df)
     self.assertIsInstance(result.synthetic_data, pd.DataFrame)
     self.assertListEqual(
@@ -338,7 +332,7 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame(columns=['A', 'B'])
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
     result = calibrated(rng, df)
 
     self.assertIsInstance(result.synthetic_data, pd.DataFrame)
@@ -355,7 +349,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': dpsynth.NumericalAttribute(min_value=0.0, max_value=10.0),
     }
     df = pd.DataFrame({'A': ['a', 'b', 'c'], 'B': [1.0, 5.0, 10.0]})
-    calibrated = TabularConfig().configure(domains, budget=100.0)
+    calibrated = TabularSynthesizer().configure(domains, budget=100.0)
 
     with dpsynth.checkpoint(temp_dir, 'run_1', cleanup=False):
       result1 = calibrated(np.random.default_rng(0), df)
@@ -382,7 +376,7 @@ class DataGenerationV3Test(parameterized.TestCase):
 
   def test_numerical_epsilon_ratio_plumbing(self):
     domains = {'A': dpsynth.NumericalAttribute(min_value=0, max_value=10)}
-    config = TabularConfig(numerical_epsilon_ratio=1.414)
+    config = TabularSynthesizer(numerical_epsilon_ratio=1.414)
     calibrated = config.configure(domains, budget=10.0)
     init_mech = calibrated.initializers['A']
     assert isinstance(init_mech, initialization.NumericalInitializer)
@@ -393,8 +387,8 @@ class DataGenerationV3Test(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
         'B': dpsynth.CategoricalAttribute(possible_values=['x', 'y', 'z']),
     }
-    config = TabularConfig(
-        discrete_mechanism=dpsynth.IndependentConfig(),
+    config = TabularSynthesizer(
+        base_mechanism=dpsynth.IndependentConfig(),
     )
     accountant_fn = functools.partial(
         dp_accounting.pld.PLDAccountant, value_discretization_interval=1e-2
@@ -415,8 +409,8 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': dpsynth.NumericalAttribute(min_value=0, max_value=10),
         'C': dpsynth.OpenSetCategoricalAttribute(),
     }
-    config = TabularConfig(
-        discrete_mechanism=dpsynth.DirectConfig(),
+    config = TabularSynthesizer(
+        base_mechanism=dpsynth.DirectConfig(),
         numerical_bins=4,
     )
     accountant_fn = functools.partial(
@@ -437,7 +431,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
         'B': dpsynth.NumericalAttribute(min_value=0, max_value=10),
     }
-    config = TabularConfig()
+    config = TabularSynthesizer()
     mechanism = config.configure(domains, budget=np.inf)
     self.assertIsNotNone(mechanism)
 
@@ -446,22 +440,12 @@ class DataGenerationV3Test(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
         'B': dpsynth.CategoricalAttribute(possible_values=['x', 'y', 'z']),
     }
-    preset = TabularConfig()
+    preset = TabularSynthesizer()
     calibrated = preset.configure(domains, budget=100.0)
     self.assertIsInstance(calibrated, dpsynth.TabularMechanism)
 
-  def test_configure_schema_overrides_domains(self):
-    old = {'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b'])}
-    new = {
-        'X': dpsynth.CategoricalAttribute(possible_values=['x', 'y', 'z']),
-        'Y': dpsynth.CategoricalAttribute(possible_values=['1', '2']),
-    }
-    config = TabularConfig(domains=old)
-    calibrated = config.configure(new, budget=100.0)
-    self.assertSetEqual(set(calibrated.schema.keys()), {'X', 'Y'})
-
-  def test_configure_no_schema_no_domains_raises(self):
-    config = TabularConfig()
+  def test_configure_no_schema_raises(self):
+    config = TabularSynthesizer()
     with self.assertRaisesRegex(ValueError, 'No schema provided'):
       config.configure(budget=100.0)
 
@@ -471,17 +455,23 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     mock_constraint = object()
     schema = dpsynth.Schema(domains, constraints=[mock_constraint])
-    config = TabularConfig()
+    config = TabularSynthesizer()
     calibrated = config.configure(schema, budget=100.0)
     self.assertEqual(calibrated.schema.constraints, (mock_constraint,))
 
-  def test_tabular_synthesizer_deprecated(self):
-    with self.assertWarnsRegex(
-        DeprecationWarning,
-        'TabularSynthesizer is deprecated. Use TabularConfig for configuration '
-        'and TabularMechanism for the calibrated runnable mechanism.',
-    ):
-      _tabular.TabularSynthesizer(domains={})
+  def test_tabular_config_alias(self):
+    aim = dpsynth.AIMConfig(pgm_iters=50)
+    synth = dpsynth.TabularConfig(discrete_mechanism=aim)
+    self.assertIsInstance(synth, dpsynth.TabularSynthesizer)
+    self.assertEqual(synth.base_mechanism, aim)
+    self.assertEqual(synth.discrete_mechanism, aim)
+
+    updated = dataclasses.replace(synth, numerical_bins=64)
+    self.assertEqual(updated.base_mechanism, aim)
+    self.assertEqual(updated.numerical_bins, 64)
+
+    with self.assertRaisesRegex(ValueError, 'Cannot specify both'):
+      dpsynth.TabularConfig(base_mechanism=aim, discrete_mechanism=aim)
 
   def test_compress_columns(self):
     domains = {
@@ -498,7 +488,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': ['x'] * 500 + ['y'] * 500,
     })
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig(compress_columns=True).configure(
+    calibrated = TabularSynthesizer(compress_columns=True).configure(
         domains, budget=10000.0
     )
     result = calibrated(rng, df)
@@ -530,7 +520,7 @@ class DataGenerationV3Test(parameterized.TestCase):
     )
     schema = dpsynth.Schema(domains, constraints=[constraint])
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig(compress_columns=True).configure(
+    calibrated = TabularSynthesizer(compress_columns=True).configure(
         schema, budget=10000.0
     )
     result = calibrated(rng, df)
@@ -546,7 +536,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'B': ['b1', 'b2'] * 10,
     })
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig(
+    calibrated = TabularSynthesizer(
         use_jax_for_bincount=True,
         use_jax_for_generation=True,
     ).configure(domains, budget=100.0)
@@ -578,7 +568,7 @@ class GroupSizeTest(parameterized.TestCase):
 
   def test_calibrate_scales_noise_with_group_size(self):
     k = 5
-    config = TabularConfig()
+    config = TabularSynthesizer()
     domains = self._categorical_domains()
     cal_base = dpsynth.calibrate(
         config, domains, epsilon=1.0, delta=1e-5, group_size=1
@@ -605,7 +595,7 @@ class GroupSizeTest(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(['a', 'b', 'c']),
         'B': dpsynth.NumericalAttribute(0.0, 10.0),
     }
-    config = TabularConfig()
+    config = TabularSynthesizer()
     calibrated = dpsynth.calibrate(
         config,
         domains,
@@ -618,13 +608,13 @@ class GroupSizeTest(parameterized.TestCase):
 
   def test_open_set_with_group_size_greater_than_one_raises(self):
     domains = {'A': dpsynth.OpenSetCategoricalAttribute()}
-    config = TabularConfig()
+    config = TabularSynthesizer()
     with self.assertRaises(dp_accounting.UnsupportedEventError):
       dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5, group_size=3)
 
   @parameterized.named_parameters(('zero', 0), ('negative', -3))
   def test_invalid_group_size_raises(self, k):
-    config = TabularConfig()
+    config = TabularSynthesizer()
     with self.assertRaises(ValueError):
       _ = dpsynth.calibrate(
           config,

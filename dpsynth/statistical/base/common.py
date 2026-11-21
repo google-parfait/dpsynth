@@ -301,54 +301,6 @@ def compression_transformation(
   return size, transform_fn
 
 
-def convert_to_total_measurement(
-    measurements: list[mbi.LinearMeasurement],
-) -> mbi.LinearMeasurement:
-  """Converts a list of measurements to a measurement of total records."""
-  # Note: This is a hack to get around the fact that
-  # mbi.estimation.minimum_variance_unbiased_total does not work on compressed
-  # measurements.
-  total = mbi.estimation.minimum_variance_unbiased_total(measurements)
-  return mbi.LinearMeasurement(
-      noisy_measurement=total,  # pyrefly: ignore[bad-argument-type]
-      clique=(),
-      stddev=1.0,  # ideally we'd get this from minimum_variance_unbiased_total.
-  )
-
-
-def get_domain_compression_transformations(
-    one_way_measurements: list[mbi.LinearMeasurement],
-) -> tuple[
-    mbi.Domain,
-    list[mbi.LinearMeasurement],
-    dict[str | int, transformations.DataTransformation[int, int]],
-]:
-  """Returns a new domain and transformations for compressing the domain.
-
-  Args:
-    one_way_measurements: List of one-way measurements over the original domain.
-
-  Returns: A tuple of three elements:
-    - The new (compressed) domain.
-    - The list of measurements defined over the compressed domain.
-    - A dictionary mapping each column of the original domain to a
-      transformation that maps values in that column to values in the
-      compressed domain.
-  """
-  column_transforms = {}
-  sizes = {}
-  new_measurements = []
-  for measurement in one_way_measurements:
-    col = measurement.clique[0]
-    size, transform_fn = compression_transformation(measurement)
-    sizes[col] = size
-    column_transforms[col] = transform_fn
-    new_measurements.append(
-        compressed_measurement(measurement, size, transform_fn)
-    )
-  return mbi.Domain.fromdict(sizes), new_measurements, column_transforms
-
-
 def downward_closure(
     marginal_queries: Iterable[mbi.Clique],
 ) -> Iterable[mbi.Clique]:
