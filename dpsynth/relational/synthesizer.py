@@ -1039,12 +1039,12 @@ class MultiTableMechanism(api.CalibratedMechanism):
 
 
 @dataclasses.dataclass
-class MultiTableConfig(api.MechanismConfig):
+class MultiTableSynthesizer(api.MechanismConfig):
   """Recipe for multi-table relational differential privacy synthesis.
 
   Attributes:
     foreign_keys: Sequence of foreign key relationships defining the hierarchy.
-    discrete_mechanism: Discrete mechanism config (e.g. AIM, MST) for relational
+    base_mechanism: Discrete mechanism config (e.g. AIM, MST) for relational
       links.
     numerical_bins: Number of bins for numerical attribute discretization.
     init_budget_fraction: Fraction of total privacy budget allocated to column
@@ -1055,7 +1055,7 @@ class MultiTableConfig(api.MechanismConfig):
   """
 
   foreign_keys: Sequence[rel_domain.ForeignKeyRelation] = ()
-  discrete_mechanism: api.MechanismConfig = dataclasses.field(
+  base_mechanism: api.MechanismConfig = dataclasses.field(
       default_factory=mst.MSTConfig
   )
   numerical_bins: int = 32
@@ -1083,10 +1083,10 @@ class MultiTableConfig(api.MechanismConfig):
       raise ValueError(
           f'Unsupported exploration_strategy {self.exploration_strategy!r}.'
       )
-    if not isinstance(self.discrete_mechanism, api.MechanismConfig):
+    if not isinstance(self.base_mechanism, api.MechanismConfig):
       raise ValueError(
-          'discrete_mechanism must be an instance of MechanismConfig, got'
-          f' {type(self.discrete_mechanism).__name__}.'
+          'base_mechanism must be an instance of MechanismConfig, got'
+          f' {type(self.base_mechanism).__name__}.'
       )
 
   def configure(
@@ -1134,17 +1134,18 @@ class MultiTableConfig(api.MechanismConfig):
     """
     if schema is None:
       raise ValueError(
-          'schema must be provided to MultiTableConfig.configure().'
+          'schema must be provided to MultiTableSynthesizer.configure().'
       )
     if len(schema) < 2:
       raise ValueError(
-          'MultiTableConfig requires at least two tables in schema, got'
-          f' {len(schema)}. For single-table synthesis, use TabularConfig.'
+          'MultiTableSynthesizer requires at least two tables in schema, got'
+          f' {len(schema)}. For single-table synthesis, use TabularSynthesizer.'
       )
     if not self.foreign_keys:
       raise ValueError(
-          'MultiTableConfig requires at least one foreign key relationship in'
-          ' foreign_keys. For single-table synthesis, use TabularConfig.'
+          'MultiTableSynthesizer requires at least one foreign key relationship'
+          ' in foreign_keys. For single-table synthesis, use'
+          ' TabularSynthesizer.'
       )
     if budget <= 0:
       raise ValueError(f'budget must be positive, got {budget}.')
@@ -1203,7 +1204,7 @@ class MultiTableConfig(api.MechanismConfig):
     roots = [t for _, t, fk in hierarchy if fk is None]
     if len(roots) > 1:
       raise ValueError(
-          'MultiTableConfig expects a single root table, but found'
+          'MultiTableSynthesizer expects a single root table, but found'
           f' {len(roots)}: {roots}. All tables must be connected in a single'
           ' tree hierarchy.'
       )
@@ -1274,7 +1275,7 @@ class MultiTableConfig(api.MechanismConfig):
     )
 
     calibrated_discrete = {
-        link_name: self.discrete_mechanism.configure(
+        link_name: self.base_mechanism.configure(
             budget=per_link_rho / (sensitivity**2),
         )
         for link_name, sensitivity in link_sensitivities.items()
@@ -1290,3 +1291,7 @@ class MultiTableConfig(api.MechanismConfig):
         exploration_strategy=self.exploration_strategy,
         link_sensitivities=link_sensitivities,
     )
+
+
+MultiTableConfig = MultiTableSynthesizer
+MultiTableSynthesizer.register_alias('MultiTableConfig')

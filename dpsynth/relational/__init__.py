@@ -20,10 +20,11 @@ from dpsynth.relational.domain import ForeignKeyRelation
 from dpsynth.relational.synthesizer import MultiDataGenerationResult
 from dpsynth.relational.synthesizer import MultiTableConfig
 from dpsynth.relational.synthesizer import MultiTableMechanism
+from dpsynth.relational.synthesizer import MultiTableSynthesizer
 
 __all__ = [
     'ForeignKeyRelation',
     'MultiDataGenerationResult',
-    'MultiTableConfig',
     'MultiTableMechanism',
+    'MultiTableSynthesizer',
 ]

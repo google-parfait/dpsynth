@@ -14,7 +14,7 @@
 
 """Wrapper that adds one-way marginals and domain compression to any mechanism.
 
-``DiscreteConfig`` composes an inner discrete mechanism (AIM, MST,
+``DiscreteSynthesizer`` composes an inner discrete mechanism (AIM, MST,
 SWIFT, etc.) with shared pre- and post-processing: one-way marginal
 measurement, domain compression, and decompression.  It is the recommended
 entry point for purely discrete tables; mixed-type tables should use
@@ -37,11 +37,11 @@ import numpy as np
 
 
 @dataclasses.dataclass(frozen=True)
-class DiscreteConfig(api.MechanismConfig):
+class DiscreteSynthesizer(api.MechanismConfig):
   """Wraps an inner mechanism with one-way measurement and compression.
 
   Attributes:
-    mechanism: The base mechanism config (e.g. ``AIMConfig()``).
+    base_mechanism: The base mechanism config (e.g. ``AIMConfig()``).
     compress_columns: Domain compression config. True = all, list = specific.
     one_way_budget_fraction: Fraction of zCDP budget for one-way marginals.
     constraints: Default MBI constraints to enforce. Can be overridden at call
@@ -52,7 +52,7 @@ class DiscreteConfig(api.MechanismConfig):
       mbi.extensions.synthetic_data) to generate synthetic data from the model.
   """
 
-  mechanism: api.MechanismConfig = mst.MSTConfig()
+  base_mechanism: api.MechanismConfig = mst.MSTConfig()
   compress_columns: bool | Sequence[str] = False
   one_way_budget_fraction: float = 0.1
   constraints: Sequence[mbi.Constraint] = ()
@@ -63,7 +63,7 @@ class DiscreteConfig(api.MechanismConfig):
     """Configures the synthesizer with a zCDP budget."""
     one_way_rho = budget * self.one_way_budget_fraction
     remaining_rho = budget * (1 - self.one_way_budget_fraction)
-    inner = self.mechanism.configure(
+    inner = self.base_mechanism.configure(
         budget=remaining_rho,
         delta=delta,
     )
@@ -74,11 +74,15 @@ class DiscreteConfig(api.MechanismConfig):
     )
 
 
+DiscreteConfig = DiscreteSynthesizer
+DiscreteSynthesizer.register_alias('DiscreteConfig')
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class DiscreteMechanism(api.CalibratedMechanism):
   """Calibrated synthesizer: one-way + compress + inner + decompress."""
 
-  config: DiscreteConfig
+  config: DiscreteSynthesizer
   base_mechanism: api.CalibratedMechanism
   one_way_gdp_budget: float
 
@@ -155,7 +159,7 @@ class DiscreteMechanism(api.CalibratedMechanism):
       measurements = [m.compress(mappings, data.domain) for m in measurements]  # pyrefly: ignore[bad-argument-type]
     logging.info('[DPSynth]: Compressed discrete domain:\n%s', data.domain)
 
-    cfg = self.config.mechanism
+    cfg = self.config.base_mechanism
     if isinstance(data, mbi.Dataset) and hasattr(cfg, 'supporting_cliques'):
       cliques = cfg.supporting_cliques(data.domain)
       data = common.precompute_marginals(

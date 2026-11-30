@@ -65,7 +65,7 @@ class Constraint:
   """A constraint on allowed value combinations across attributes.
 
   Mirrors :class:`mbi.Constraint` but accepts human-readable values from
-  :class:`dpsynth.domain.CategoricalAttribute` instead of integer arrays.
+  :class:`dpsynth.CategoricalAttribute` instead of integer arrays.
   Exactly one of ``possible_combinations``, ``impossible_combinations``, or
   ``functional_dependency`` must be specified.
 

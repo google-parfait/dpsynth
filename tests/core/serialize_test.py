@@ -102,60 +102,68 @@ class SerializeTest(parameterized.TestCase):
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, config)
 
-  def test_discrete_config_roundtrip(self):
-    config = dpsynth.DiscreteConfig(
-        mechanism=dpsynth.AIMConfig(pgm_iters=400),
+  def test_discrete_synthesizer_roundtrip(self):
+    config = dpsynth.DiscreteSynthesizer(
+        base_mechanism=dpsynth.AIMConfig(pgm_iters=400),
         compress_columns=['col1', 'col2'],
         one_way_budget_fraction=0.2,
     )
     yaml_str = dpsynth.to_yaml(config)
     self.assertIn('- col1\n- col2\n', yaml_str)
+    self.assertNotIn('\nmechanism:', yaml_str)
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, config)
 
-  def test_tabular_config_roundtrip_and_defaults_omitted(self):
-    config = dpsynth.TabularConfig(
-        discrete_mechanism=dpsynth.MSTConfig(pgm_iters=1500),
+  def test_tabular_synthesizer_roundtrip_and_defaults_omitted(self):
+    config = dpsynth.TabularSynthesizer(
+        base_mechanism=dpsynth.MSTConfig(pgm_iters=1500),
         numerical_bins=64,
         init_budget_fraction=0.15,
     )
     yaml_str = dpsynth.to_yaml(config)
     raw_dict = yaml.safe_load(yaml_str)
-    self.assertEqual(raw_dict['type'], 'TabularConfig')
+    self.assertEqual(raw_dict['type'], 'TabularSynthesizer')
     self.assertEqual(raw_dict['numerical_bins'], 64)
-    # Default domains=None is omitted:
-    self.assertNotIn('domains', raw_dict)
+    self.assertIn('base_mechanism', raw_dict)
+    self.assertNotIn('discrete_mechanism', raw_dict)
     self.assertNotIn('compress_columns', raw_dict)
 
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, config)
 
-  def test_tabular_config_with_compress_columns(self):
-    config = dpsynth.TabularConfig(
+  def test_legacy_config_yaml_deserialization(self):
+    legacy_yaml = (
+        'type: TabularConfig\n'
+        'numerical_bins: 64\n'
+        'base_mechanism:\n'
+        '  type: AIMConfig\n'
+        '  pgm_iters: 250\n'
+    )
+    loaded = dpsynth.from_yaml(legacy_yaml)
+    self.assertIsInstance(loaded, dpsynth.TabularSynthesizer)
+    self.assertEqual(loaded.numerical_bins, 64)
+    self.assertEqual(loaded.base_mechanism, dpsynth.AIMConfig(pgm_iters=250))
+
+    loaded_typed = dpsynth.from_yaml(legacy_yaml, dpsynth.TabularConfig)
+    self.assertEqual(loaded_typed, loaded)
+
+    loaded_discrete = dpsynth.from_yaml(
+        'type: DiscreteConfig\nbase_mechanism:\n  type: AIMConfig\n'
+    )
+    self.assertIsInstance(loaded_discrete, dpsynth.DiscreteSynthesizer)
+    loaded_rel = dpsynth.from_yaml(
+        'type: MultiTableConfig\nbase_mechanism:\n  type: AIMConfig\n'
+    )
+    self.assertIsInstance(loaded_rel, dpsynth.MultiTableSynthesizer)
+
+  def test_tabular_synthesizer_with_compress_columns(self):
+    config = dpsynth.TabularSynthesizer(
         compress_columns=True,
     )
     yaml_str = dpsynth.to_yaml(config)
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, config)
     self.assertTrue(loaded.compress_columns)
-
-  def test_tabular_config_with_legacy_domains(self):
-    config = dpsynth.TabularConfig(
-        domains={
-            'age': dpsynth.NumericalAttribute(min_value=0, max_value=120),
-            'gender': dpsynth.CategoricalAttribute(possible_values=['M', 'F']),
-            'notes': dpsynth.FreeFormTextAttribute(max_tokens=100),
-            'state': dpsynth.OpenSetCategoricalAttribute(),
-        },
-        discrete_mechanism=dpsynth.MSTConfig(pgm_iters=1500),
-        numerical_bins=64,
-    )
-    yaml_str = dpsynth.to_yaml(config)
-    raw_dict = yaml.safe_load(yaml_str)
-    self.assertIn('domains', raw_dict)
-    self.assertNotIn('clip_to_range', raw_dict['domains']['age'])
-    loaded = dpsynth.from_yaml(yaml_str)
-    self.assertEqual(loaded, config)
 
   def test_initializer_configs_roundtrip(self):
     num_init = initialization.NumericalInitializerConfig(
@@ -172,11 +180,12 @@ class SerializeTest(parameterized.TestCase):
     yaml_str = dpsynth.to_yaml(open_init)
     self.assertEqual(dpsynth.from_yaml(yaml_str), open_init)
 
-  def test_multitable_config_roundtrip(self):
-    config = dpsynth.MultiTableConfig(
-        discrete_mechanism=dpsynth.MSTConfig(pgm_iters=500),
+  def test_multitable_synthesizer_roundtrip(self):
+    config = dpsynth.MultiTableSynthesizer(
+        base_mechanism=dpsynth.MSTConfig(pgm_iters=500),
     )
     yaml_str = dpsynth.to_yaml(config)
+    self.assertNotIn('discrete_mechanism', yaml_str)
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, config)
 
@@ -207,8 +216,8 @@ class SerializeTest(parameterized.TestCase):
     self.assertEqual(loaded, domains)
 
   def test_file_io_roundtrip(self):
-    config = dpsynth.TabularConfig(
-        discrete_mechanism=dpsynth.MSTConfig(pgm_iters=1000),
+    config = dpsynth.TabularSynthesizer(
+        base_mechanism=dpsynth.MSTConfig(pgm_iters=1000),
     )
     tmp_path = os.path.join(self.create_tempdir().full_path, 'config.yaml')
     dpsynth.to_yaml(config, tmp_path)
@@ -273,10 +282,10 @@ class SerializeTest(parameterized.TestCase):
 
   def test_mechanism_dp_event_roundtrip(self):
     dom = {'col': dpsynth.CategoricalAttribute(possible_values=['a', 'b'])}
-    config = dpsynth.TabularConfig(
-        discrete_mechanism=dpsynth.MSTConfig(pgm_iters=100)
+    config = dpsynth.TabularSynthesizer(
+        base_mechanism=dpsynth.MSTConfig(pgm_iters=100)
     )
-    mech = config.calibrate(dom, epsilon=1.0, delta=1e-5)
+    mech = dpsynth.calibrate(config, dom, epsilon=1.0, delta=1e-5)
     event = mech.dp_event
     yaml_str = dpsynth.to_yaml(event)
     loaded = dpsynth.from_yaml(yaml_str)

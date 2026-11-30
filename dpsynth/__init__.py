@@ -54,12 +54,14 @@ from dpsynth.statistical.base.mst import MSTConfig
 from dpsynth.statistical.base.swift import SWIFTConfig
 from dpsynth.statistical.discrete import DiscreteConfig
 from dpsynth.statistical.discrete import DiscreteMechanism
+from dpsynth.statistical.discrete import DiscreteSynthesizer
 
 # Single-table tabular synthesis.
 from dpsynth.statistical._tabular import DataGenerationResult
 from dpsynth.statistical._tabular import TabularCodec
 from dpsynth.statistical._tabular import TabularConfig
 from dpsynth.statistical._tabular import TabularMechanism
+from dpsynth.statistical._tabular import TabularSynthesizer
 from dpsynth.statistical.postprocessing import generate_synthetic_data_from_marginals
 
 # Multi-table relational synthesis.
@@ -67,6 +69,7 @@ ForeignKeyRelation = relational.ForeignKeyRelation
 MultiDataGenerationResult = relational.MultiDataGenerationResult
 MultiTableConfig = relational.MultiTableConfig
 MultiTableMechanism = relational.MultiTableMechanism
+MultiTableSynthesizer = relational.MultiTableSynthesizer
 
 # Subpackages with optional heavyweight dependencies (such as dpsynth.pipeline,
 # dpsynth.training, and dpsynth.adapters) are intentionally not imported here
@@ -93,24 +96,24 @@ __all__ = [
     'Constraint',
     'DataGenerationResult',
     'DirectConfig',
-    'DiscreteConfig',
     'DiscreteMechanism',
+    'DiscreteSynthesizer',
     'ForeignKeyRelation',
     'FreeFormTextAttribute',
     'IndependentConfig',
     'MSTConfig',
     'MechanismConfig',
     'MultiDataGenerationResult',
-    'MultiTableConfig',
     'MultiTableMechanism',
+    'MultiTableSynthesizer',
     'NumericalAttribute',
     'OpenSetCategoricalAttribute',
     'PrivacyReport',
     'SWIFTConfig',
     'Schema',
     'TabularCodec',
-    'TabularConfig',
     'TabularMechanism',
+    'TabularSynthesizer',
     'TradeOffCurve',
     'calibrate',
     'checkpoint',

@@ -35,7 +35,7 @@ class SynthesizerTest(absltest.TestCase):
 
   def test_classes_inherit_correct_api_abstractions(self):
     self.assertTrue(
-        issubclass(synthesizer.MultiTableConfig, dpsynth.MechanismConfig)
+        issubclass(synthesizer.MultiTableSynthesizer, dpsynth.MechanismConfig)
     )
     self.assertTrue(
         issubclass(synthesizer.MultiTableMechanism, dpsynth.CalibratedMechanism)
@@ -250,7 +250,7 @@ class SynthesizerTest(absltest.TestCase):
     with self.assertRaisesRegex(
         ValueError, 'requires at least two tables in schema'
     ):
-      config = synthesizer.MultiTableConfig(foreign_keys=())
+      config = synthesizer.MultiTableSynthesizer(foreign_keys=())
       config.configure(
           schema={'Household': {'income': dpsynth.NumericalAttribute(0, 100)}},
           budget=0.5,
@@ -260,7 +260,7 @@ class SynthesizerTest(absltest.TestCase):
     with self.assertRaisesRegex(
         ValueError, 'requires at least one foreign key relationship'
     ):
-      config = synthesizer.MultiTableConfig(foreign_keys=())
+      config = synthesizer.MultiTableSynthesizer(foreign_keys=())
       config.configure(
           schema={
               'Household': {'income': dpsynth.NumericalAttribute(0, 100)},
@@ -299,7 +299,7 @@ class SynthesizerTest(absltest.TestCase):
             max_children_per_parent=2,
         ),
     ]
-    config = synthesizer.MultiTableConfig(
+    config = synthesizer.MultiTableSynthesizer(
         foreign_keys=foreign_keys,
         init_budget_fraction=0.1,
     )
@@ -322,9 +322,7 @@ class SynthesizerTest(absltest.TestCase):
     event = mech.dp_event
     self.assertIsInstance(event, dp_accounting.ComposedDpEvent)
     self.assertLen(event.events, 8)
-    expected_link_event = config.discrete_mechanism.configure(
-        budget=0.27
-    ).dp_event
+    expected_link_event = config.base_mechanism.configure(budget=0.27).dp_event
     self.assertEqual(event.events[-2], expected_link_event)
     self.assertEqual(event.events[-1], expected_link_event)
 
@@ -347,11 +345,11 @@ class SynthesizerTest(absltest.TestCase):
             max_children_per_parent=3,
         ),
     ]
-    config = synthesizer.MultiTableConfig(
+    config = synthesizer.MultiTableSynthesizer(
         foreign_keys=foreign_keys,
     )
     # Calibrate solves for optimal zcdp_rho using PLD / RDP accountant.
-    mech = config.calibrate(domains, epsilon=1.0, delta=1e-5)
+    mech = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertIsInstance(mech, synthesizer.MultiTableMechanism)
     self.assertGreater(mech.total_count_sigma, 0.0)
     self.assertLen(mech.calibrated_discrete_mechanisms, 1)
@@ -372,7 +370,7 @@ class SynthesizerTest(absltest.TestCase):
     ]
 
     with self.subTest('negative_budget'):
-      config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+      config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
       with self.assertRaisesRegex(ValueError, 'budget must be positive'):
         config.configure(domains, budget=-0.1)
 
@@ -380,7 +378,7 @@ class SynthesizerTest(absltest.TestCase):
       with self.assertRaisesRegex(
           ValueError, 'init_budget_fraction must be strictly in'
       ):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             init_budget_fraction=1.5,
         )
@@ -389,14 +387,14 @@ class SynthesizerTest(absltest.TestCase):
       with self.assertRaisesRegex(
           ValueError, 'init_budget_fraction must be strictly in'
       ):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             init_budget_fraction=0.0,
         )
 
     with self.subTest('invalid_numerical_bins'):
       with self.assertRaisesRegex(ValueError, 'numerical_bins must be >= 1'):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             numerical_bins=0,
         )
@@ -405,7 +403,7 @@ class SynthesizerTest(absltest.TestCase):
       with self.assertRaisesRegex(
           ValueError, 'num_permutation_slots must be >= 1'
       ):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             num_permutation_slots=0,
         )
@@ -414,24 +412,24 @@ class SynthesizerTest(absltest.TestCase):
       with self.assertRaisesRegex(
           ValueError, 'Unsupported exploration_strategy'
       ):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             exploration_strategy='unsupported_strategy',
         )
 
-    with self.subTest('invalid_discrete_mechanism'):
+    with self.subTest('invalid_base_mechanism'):
       with self.assertRaisesRegex(
           ValueError,
-          'discrete_mechanism must be an instance of MechanismConfig',
+          'base_mechanism must be an instance of MechanismConfig',
       ):
-        synthesizer.MultiTableConfig(
+        synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
-            discrete_mechanism='not_a_config',  # pyrefly: ignore[bad-argument-type]
+            base_mechanism='not_a_config',  # pyrefly: ignore[bad-argument-type]
         )
 
     with self.subTest('dot_in_table_name'):
       with self.assertRaisesRegex(ValueError, "must not contain '.'"):
-        config = synthesizer.MultiTableConfig(
+        config = synthesizer.MultiTableSynthesizer(
             foreign_keys=[
                 dpsynth.ForeignKeyRelation(
                     parent_table='House.hold',
@@ -452,7 +450,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('dot_in_column_name'):
       with self.assertRaisesRegex(ValueError, "must not contain '.'"):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'inc.ome': dpsynth.NumericalAttribute(0, 100)},
@@ -465,7 +463,7 @@ class SynthesizerTest(absltest.TestCase):
       with self.assertRaisesRegex(
           ValueError, 'reserved for relational exploration'
       ):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'group_size': dpsynth.NumericalAttribute(0, 100)},
@@ -476,7 +474,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('reserved_column_name_slot_prefix'):
       with self.assertRaisesRegex(ValueError, 'reserved for permutation slots'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'slot_1': dpsynth.NumericalAttribute(0, 100)},
@@ -487,7 +485,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('empty_table_schema'):
       with self.assertRaisesRegex(ValueError, 'schema cannot be empty'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {},
@@ -498,7 +496,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('unsupported_attribute_type'):
       with self.assertRaisesRegex(ValueError, 'unsupported attribute type'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'text': dpsynth.FreeFormTextAttribute()},
@@ -509,7 +507,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('multi_root_forest_raises'):
       with self.assertRaisesRegex(ValueError, 'expects a single root table'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'income': dpsynth.NumericalAttribute(0, 100)},
@@ -521,7 +519,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('pk_in_domain_schema_raises'):
       with self.assertRaisesRegex(ValueError, 'must not be in schema'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {
@@ -535,7 +533,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('fk_in_domain_schema_raises'):
       with self.assertRaisesRegex(ValueError, 'must not be in schema'):
-        config = synthesizer.MultiTableConfig(foreign_keys=foreign_keys)
+        config = synthesizer.MultiTableSynthesizer(foreign_keys=foreign_keys)
         config.configure(
             schema={
                 'Household': {'income': dpsynth.NumericalAttribute(0, 100)},
@@ -549,7 +547,7 @@ class SynthesizerTest(absltest.TestCase):
 
     with self.subTest('custom_initializers_mismatched_tables'):
       with self.assertRaisesRegex(ValueError, 'do not match schema tables'):
-        config = synthesizer.MultiTableConfig(
+        config = synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             initializers={'Household': {}},
         )
@@ -558,7 +556,7 @@ class SynthesizerTest(absltest.TestCase):
     with self.subTest('custom_initializers_mismatched_columns'):
       mock_cfg = unittest.mock.MagicMock(spec=dpsynth.MechanismConfig)
       with self.assertRaisesRegex(ValueError, 'do not match schema columns'):
-        config = synthesizer.MultiTableConfig(
+        config = synthesizer.MultiTableSynthesizer(
             foreign_keys=foreign_keys,
             initializers={
                 'Household': {'wrong_col': mock_cfg},
@@ -947,7 +945,7 @@ class SynthesizerTest(absltest.TestCase):
             max_children_per_parent=3,
         ),
     ]
-    config = synthesizer.MultiTableConfig(
+    config = synthesizer.MultiTableSynthesizer(
         foreign_keys=foreign_keys,
         init_budget_fraction=0.2,
     )
@@ -1205,9 +1203,9 @@ class SynthesizerTest(absltest.TestCase):
     hierarchy = rel_domain.topological_sort_hierarchy(
         tables=list(domains.keys()), foreign_keys=fks
     )
-    cfg = synthesizer.MultiTableConfig(
+    cfg = synthesizer.MultiTableSynthesizer(
         foreign_keys=fks,
-        discrete_mechanism=dpsynth.AIMConfig(pgm_iters=10, max_rounds=2),
+        base_mechanism=dpsynth.AIMConfig(pgm_iters=10, max_rounds=2),
         num_permutation_slots=2,
     )
     mech = cfg.configure(domains, budget=0.5)
@@ -1293,9 +1291,9 @@ class SynthesizerTest(absltest.TestCase):
     hierarchy = rel_domain.topological_sort_hierarchy(
         tables=list(domains.keys()), foreign_keys=fks
     )
-    cfg = synthesizer.MultiTableConfig(
+    cfg = synthesizer.MultiTableSynthesizer(
         foreign_keys=fks,
-        discrete_mechanism=dpsynth.AIMConfig(pgm_iters=10, max_rounds=2),
+        base_mechanism=dpsynth.AIMConfig(pgm_iters=10, max_rounds=2),
         num_permutation_slots=2,
     )
     mech = cfg.configure(domains, budget=0.5)
@@ -1598,9 +1596,9 @@ class SynthesizerTest(absltest.TestCase):
         )
     ]
 
-    cfg = synthesizer.MultiTableConfig(
+    cfg = synthesizer.MultiTableSynthesizer(
         foreign_keys=fks,
-        discrete_mechanism=dpsynth.MSTConfig(
+        base_mechanism=dpsynth.MSTConfig(
             pgm_iters=50,
         ),
         numerical_bins=4,
@@ -1678,9 +1676,9 @@ class SynthesizerTest(absltest.TestCase):
         )
     ]
 
-    cfg = synthesizer.MultiTableConfig(
+    cfg = synthesizer.MultiTableSynthesizer(
         foreign_keys=fks,
-        discrete_mechanism=dpsynth.AIMConfig(
+        base_mechanism=dpsynth.AIMConfig(
             max_rounds=2,
             pgm_iters=50,
         ),
@@ -1708,14 +1706,17 @@ class SynthesizerTest(absltest.TestCase):
     self.assertIn('Household->Person', result.discrete_mechanism_results)
 
   def test_public_api_exports(self):
-    self.assertIs(dpsynth.MultiTableConfig, synthesizer.MultiTableConfig)
+    self.assertIs(
+        dpsynth.MultiTableSynthesizer, synthesizer.MultiTableSynthesizer
+    )
     self.assertIs(dpsynth.MultiTableMechanism, synthesizer.MultiTableMechanism)
     self.assertIs(
         dpsynth.MultiDataGenerationResult, synthesizer.MultiDataGenerationResult
     )
     self.assertIs(dpsynth.ForeignKeyRelation, rel_domain.ForeignKeyRelation)
     self.assertIs(
-        dpsynth.relational.MultiTableConfig, synthesizer.MultiTableConfig
+        dpsynth.relational.MultiTableSynthesizer,
+        synthesizer.MultiTableSynthesizer,
     )
     self.assertIs(
         dpsynth.relational.MultiTableMechanism, synthesizer.MultiTableMechanism
@@ -1727,6 +1728,9 @@ class SynthesizerTest(absltest.TestCase):
     self.assertIs(
         dpsynth.relational.ForeignKeyRelation, rel_domain.ForeignKeyRelation
     )
+
+  def test_multitable_config_alias(self):
+    self.assertIs(dpsynth.MultiTableConfig, dpsynth.MultiTableSynthesizer)
 
 
 if __name__ == '__main__':

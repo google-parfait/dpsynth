@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import dataclasses
+import warnings
 
 from absl import logging
 import dp_accounting
@@ -191,15 +192,15 @@ class NestedTabularMechanism(api.CalibratedMechanism):
 
 
 @dataclasses.dataclass(frozen=True)
-class NestedTabularConfig(api.MechanismConfig):
+class NestedTabularSynthesizer(api.MechanismConfig):
   """DP synthesizer for datasets with typed records.
 
   Each record has a type and type-specific attributes. Different types may
   have different schemas. The synthesizer learns:
 
   1. **Shared model (Model 1):** Joint distribution over record types and
-     shared attributes using TabularConfig.
-  2. **Per-type detail models (Model 2):** Independent TabularConfig
+     shared attributes using TabularSynthesizer.
+  2. **Per-type detail models (Model 2):** Independent TabularSynthesizer
      per type for type-specific attributes, under parallel composition.
 
   Privacy cost is: sequential composition of Model 1 + Model 2. Model 2
@@ -220,7 +221,7 @@ class NestedTabularConfig(api.MechanismConfig):
   ...         'purchase': domain.Schema({'amount': Cat(['low', 'high'])}),
   ...     },
   ... )
-  >>> synth = nested.NestedTabularConfig()
+  >>> synth = nested.NestedTabularSynthesizer()
   >>> calibrated = synth.configure(schema, budget=1.0)
   >>> rng = np.random.default_rng(42)
   >>> rows = {'platform': ['web', 'mobile'] * 20}
@@ -235,7 +236,8 @@ class NestedTabularConfig(api.MechanismConfig):
     shared_budget_fraction: Fraction of total rho for Model 1.
     shared_mechanism: Discrete mechanism for the shared model.
     detail_mechanism: Discrete mechanism for per-type models.
-    init_budget_fraction: Within each TabularConfig, fraction for initializers.
+    init_budget_fraction: Within each TabularSynthesizer, fraction for
+      initializers.
     compress_columns: Whether to compress rare categorical values.
   """
 
@@ -271,13 +273,13 @@ class NestedTabularConfig(api.MechanismConfig):
     shared_domains["_type"] = domain.CategoricalAttribute(
         possible_values=schema.type_vocabulary
     )
-    shared_config = _tabular.TabularConfig(
-        domains=shared_domains,
-        discrete_mechanism=self.shared_mechanism,
+    shared_config = _tabular.TabularSynthesizer(
+        base_mechanism=self.shared_mechanism,
         init_budget_fraction=self.init_budget_fraction,
         compress_columns=self.compress_columns,
     )
     shared_synth = shared_config.configure(
+        shared_domains,
         budget=rho_shared,
         delta=delta_shared,
     )
@@ -286,13 +288,13 @@ class NestedTabularConfig(api.MechanismConfig):
     for type_name, type_schema in schema.per_type_schemas.items():
       if not type_schema.attributes:
         continue
-      config = _tabular.TabularConfig(
-          domains=type_schema.attributes,
-          discrete_mechanism=self.detail_mechanism,
+      config = _tabular.TabularSynthesizer(
+          base_mechanism=self.detail_mechanism,
           init_budget_fraction=self.init_budget_fraction,
           compress_columns=self.compress_columns,
       )
       detail_synths[type_name] = config.configure(
+          type_schema.attributes,
           budget=rho_detail,
           delta=delta_detail,
       )
@@ -307,5 +309,14 @@ class NestedTabularConfig(api.MechanismConfig):
     )
 
 
-# Set an alias for legacy users who try to invoke NestedTabularSynthesizer
-NestedTabularSynthesizer = NestedTabularConfig
+@dataclasses.dataclass(frozen=True)
+class NestedTabularConfig(NestedTabularSynthesizer):
+  """Deprecated alias for NestedTabularSynthesizer."""
+
+  def __post_init__(self):
+    warnings.warn(
+        "NestedTabularConfig is deprecated. Use NestedTabularSynthesizer"
+        " instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )

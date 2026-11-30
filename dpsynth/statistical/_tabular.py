@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import dataclasses
-import warnings
+from typing import Any
 
 from absl import logging
 import dp_accounting
@@ -207,7 +207,7 @@ class TabularMechanism(_mechanism.CalibratedMechanism):
     initializers: Per-column calibrated initializers.
   """
 
-  config: TabularConfig
+  config: TabularSynthesizer
   schema: domain.Schema
   base_mechanism: _mechanism.CalibratedMechanism
   initializers: dict[str, _mechanism.CalibratedMechanism]
@@ -323,7 +323,7 @@ class TabularMechanism(_mechanism.CalibratedMechanism):
         ]
       logging.info('[DPSynth]: Compressed discrete domain:\n%s', data.domain)
 
-      cfg = self.config.discrete_mechanism
+      cfg = self.config.base_mechanism
       if hasattr(cfg, 'supporting_cliques'):
         cliques = cfg.supporting_cliques(data.domain)
         data = _checkpoint.get_or_compute(
@@ -376,19 +376,18 @@ class TabularMechanism(_mechanism.CalibratedMechanism):
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
-class TabularConfig(_mechanism.MechanismConfig):
+class TabularSynthesizer(_mechanism.MechanismConfig):
   """Configures end-to-end DP synthetic data generation.
 
   Usage::
 
-      config = TabularConfig(discrete_mechanism=MSTConfig())
-      calibrated = dpsynth.calibrate(config, schema, epsilon=1.0, delta=1e-5)
+      synth = TabularSynthesizer(base_mechanism=MSTConfig())
+      calibrated = dpsynth.calibrate(synth, schema, epsilon=1.0, delta=1e-5)
       result = calibrated(rng, df)
       synthetic_df = result.synthetic_data
 
   Attributes:
-    domains: Mapping from column names to attribute domain specifications.
-    discrete_mechanism: The mechanism to run on the discretized data.
+    base_mechanism: The mechanism to run on the discretized data.
     numerical_bins: Number of bins for numerical attribute discretization.
     numerical_epsilon_ratio: Ratio by which privacy budget epsilon increases at
       each deeper level of recursive bisection for numerical attribute
@@ -396,7 +395,7 @@ class TabularConfig(_mechanism.MechanismConfig):
       value of sqrt(2) approx 1.414 can provide minor accuracy gains on smooth
       continuous distributions.
     init_budget_fraction: Fraction of total zCDP budget allocated to per-column
-      initialization (the rest goes to the discrete mechanism).
+      initialization (the rest goes to the base mechanism).
     compress_columns: Whether to compress rare categories (< 3*sigma) for
       CategoricalAttribute columns not present in constraints.
     use_jax_for_bincount: Whether to use JAX-accelerated bincount (via
@@ -405,8 +404,7 @@ class TabularConfig(_mechanism.MechanismConfig):
       mbi.extensions.synthetic_data) to generate synthetic data from the model.
   """
 
-  domains: Mapping[str, domain.AttributeType] | None = None
-  discrete_mechanism: _mechanism.MechanismConfig = mst.MSTConfig()
+  base_mechanism: _mechanism.MechanismConfig = mst.MSTConfig()
   numerical_bins: int = 32
   numerical_epsilon_ratio: float = 1.0
   init_budget_fraction: float = 0.1
@@ -466,17 +464,10 @@ class TabularConfig(_mechanism.MechanismConfig):
     Raises:
       ValueError: If open-set attributes exist but delta is 0.
     """
-    if schema is not None and isinstance(schema, domain.Schema):
-      pass
-    elif schema is not None:
+    if schema is None:
+      raise ValueError('No schema provided. Pass schema to configure().')
+    if not isinstance(schema, domain.Schema):
       schema = domain.Schema(schema)
-    elif self.domains is not None:
-      schema = domain.Schema(self.domains)
-    else:
-      raise ValueError(
-          'No schema provided. Pass schema to configure() or set domains at'
-          ' construction time.'
-      )
 
     per_col_deltas = self._compute_per_col_deltas(schema, delta)
 
@@ -498,7 +489,7 @@ class TabularConfig(_mechanism.MechanismConfig):
         for col, init in inits.items()
     }
 
-    calibrated_discrete = self.discrete_mechanism.configure(
+    calibrated_discrete = self.base_mechanism.configure(
         schema,
         budget=discrete_rho,
     )
@@ -511,14 +502,23 @@ class TabularConfig(_mechanism.MechanismConfig):
     )
 
 
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class TabularSynthesizer(TabularConfig):
-  """Deprecated. Use TabularConfig and TabularMechanism instead."""
+class TabularConfig(TabularSynthesizer):
+  """Alias for TabularSynthesizer that also accepts discrete_mechanism."""
 
-  def __post_init__(self):
-    warnings.warn(
-        'TabularSynthesizer is deprecated. Use TabularConfig for configuration '
-        'and TabularMechanism for the calibrated runnable mechanism.',
-        DeprecationWarning,
-        stacklevel=2,
-    )
+  def __init__(
+      self,
+      *,
+      discrete_mechanism: _mechanism.MechanismConfig | None = None,
+      **kwargs: Any,
+  ):
+    if discrete_mechanism is not None:
+      if 'base_mechanism' in kwargs:
+        raise ValueError(
+            'Cannot specify both base_mechanism and discrete_mechanism.'
+        )
+      kwargs['base_mechanism'] = discrete_mechanism
+    super().__init__(**kwargs)
+
+  @property
+  def discrete_mechanism(self) -> _mechanism.MechanismConfig:
+    return self.base_mechanism
