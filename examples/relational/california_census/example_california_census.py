@@ -20,7 +20,7 @@ Differential Privacy (DP) using DPSynth on the California Census (PUMS) dataset.
 Pipeline steps:
 1. Load relational schema and domain constraints from domain.yaml.
 2. Load parent (household) and child (individual) tables from CSV storage.
-3. Configure and calibrate MultiTableConfig with Differential Privacy
+3. Configure and calibrate MultiTableSynthesizer with Differential Privacy
 parameters.
 4. Execute relational synthesis mechanism.
 5. Validate relational integrity (primary key uniqueness, foreign key linkage).
@@ -153,20 +153,22 @@ def create_calibrated_mechanism(
     A calibrated MultiTableMechanism ready to synthesize data.
   """
   logging.info(
-      'Configuring MultiTableConfig with epsilon=%.2f, delta=%e, slots=%d,'
+      'Configuring MultiTableSynthesizer with epsilon=%.2f, delta=%e, slots=%d,'
       ' strategy=%s',
       epsilon,
       delta,
       num_permutation_slots,
       exploration_strategy,
   )
-  config = rel_synth.MultiTableConfig(
+  synth = rel_synth.MultiTableSynthesizer(
       foreign_keys=foreign_keys,
-      discrete_mechanism=dpsynth.MSTConfig(pgm_iters=PGM_ITERS),
+      base_mechanism=dpsynth.MSTConfig(pgm_iters=PGM_ITERS),
       num_permutation_slots=num_permutation_slots,
       exploration_strategy=exploration_strategy,
   )
-  mechanism = config.calibrate(table_domains, epsilon=epsilon, delta=delta)
+  mechanism = dpsynth.calibrate(
+      synth, table_domains, epsilon=epsilon, delta=delta
+  )
   assert isinstance(mechanism, rel_synth.MultiTableMechanism)
   logging.info('Mechanism calibrated successfully.')
   return mechanism

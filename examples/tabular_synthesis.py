@@ -16,7 +16,8 @@
 
 Demonstrates the standard in-memory workflow for single-table CSV or Parquet
 datasets with mixed categorical and numerical columns. Given a declarative YAML
-domain schema, ``TabularConfig`` automatically handles differentially private
+domain schema, ``TabularSynthesizer`` automatically handles differentially
+private
 quantile binning and category encoding, runs a marginal-based mechanism (SWIFT),
 decodes synthetic records back to the original column types, and writes a
 formal privacy report (using the 48,842-row, 15-column UCI Adult dataset by
@@ -42,7 +43,7 @@ class Config:
   Attributes:
     input_path: Path to the input CSV or Parquet dataset.
     domain_path: Path to the domain Schema YAML file.
-    config_path: Optional YAML path to a serialized TabularConfig.
+    config_path: Optional YAML path to a serialized TabularSynthesizer.
     output_dir: Directory where synthetic data and privacy report are written.
     epsilon: Target differential privacy epsilon.
     delta: Target differential privacy delta.
@@ -65,14 +66,16 @@ def main(cfg: Config) -> None:
   # Configure and calibrate the DP tabular synthesis mechanism.
   schema = dpsynth.from_yaml(cfg.domain_path)
   if cfg.config_path is not None:
-    tabular_cfg = dpsynth.from_yaml(cfg.config_path, dpsynth.TabularConfig)
+    tabular_synth = dpsynth.from_yaml(
+        cfg.config_path, dpsynth.TabularSynthesizer
+    )
   else:
-    tabular_cfg = dpsynth.TabularConfig(
-        discrete_mechanism=dpsynth.SWIFTConfig(),
+    tabular_synth = dpsynth.TabularSynthesizer(
+        base_mechanism=dpsynth.SWIFTConfig(),
         numerical_bins=32,
     )
   mechanism = dpsynth.calibrate(
-      tabular_cfg, schema, epsilon=cfg.epsilon, delta=cfg.delta
+      tabular_synth, schema, epsilon=cfg.epsilon, delta=cfg.delta
   )
 
   # Load the private dataset and run the calibrated mechanism.

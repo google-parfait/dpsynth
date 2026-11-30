@@ -88,13 +88,14 @@ def main(argv: Sequence[str]) -> None:
   if cfg.canary_path is not None:
     canaries = _load_examples(cfg.canary_path, cfg.instruction)
 
-  fine_tuner = dpsynth.training.DPFineTunerConfig(
+  fine_tuner_config = dpsynth.training.DPFineTunerConfig(
       model=cfg.model,
       iterations=1000,
       epochs=8.0,
       num_bands=8,
       microbatch_size=cfg.microbatch_size,
-  ).calibrate(epsilon=8.0, delta=1e-5)
+  )
+  fine_tuner = dpsynth.calibrate(fine_tuner_config, epsilon=8.0, delta=1e-5)
 
   target_prompts = [cfg.instruction] * cfg.num_samples
   out_dir = epath.Path(cfg.output_dir)

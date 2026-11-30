@@ -17,7 +17,7 @@
 .. warning:: This module is experimental.
 
 This module provides a lightweight bridge between the local-mode
-TabularConfig and Apache Beam, enabling local-mode features to
+TabularSynthesizer and Apache Beam, enabling local-mode features to
 run on datasets too large to fit in memory. See the adapters README
 for more information.
 """
@@ -407,7 +407,9 @@ def execute(
 
   Usage::
 
-      mech = dpsynth.TabularConfig().calibrate(domains, epsilon=1.0, delta=1e-6)
+      mech = dpsynth.calibrate(
+          dpsynth.TabularSynthesizer(), domains, epsilon=1.0, delta=1e-6
+      )
       result = beam.execute(mech, rng, create_rows_fn)
 
   Args:
@@ -425,10 +427,9 @@ def execute(
   Returns:
     A DataGenerationResult containing the synthetic DataFrame.
   """
-  if not hasattr(mechanism.config.discrete_mechanism, 'supporting_cliques'):
+  if not hasattr(mechanism.config.base_mechanism, 'supporting_cliques'):
     raise ValueError(
-        'mechanism.config.discrete_mechanism must have a supporting_cliques'
-        ' method.'
+        'mechanism.config.base_mechanism must have a supporting_cliques method.'
     )
   if mechanism.config.compress_columns:
     raise ValueError('compress_columns is not supported by the Beam adapter.')
@@ -475,9 +476,7 @@ def execute(
     ).mbi_domain
 
     # pyrefly: ignore[missing-attribute]
-    workload = mechanism.config.discrete_mechanism.supporting_cliques(
-        mbi_domain
-    )
+    workload = mechanism.config.base_mechanism.supporting_cliques(mbi_domain)
 
     # Pass 2: compute the marginal workload.
     def _pass2():

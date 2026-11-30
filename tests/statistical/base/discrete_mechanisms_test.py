@@ -79,8 +79,8 @@ class CompressionPropertyTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_MECHANISMS.items())
   def test_compression_restores_domain(self, config):
-    synth_config = dpsynth.DiscreteConfig(
-        mechanism=config,
+    synth_config = dpsynth.DiscreteSynthesizer(
+        base_mechanism=config,
         compress_columns=True,
     )
     rng = np.random.default_rng(0)
@@ -94,8 +94,8 @@ class CompressionPropertyTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_MECHANISMS.items())
   def test_compression_with_initial_measurements(self, config):
-    synth_config = dpsynth.DiscreteConfig(
-        mechanism=config,
+    synth_config = dpsynth.DiscreteSynthesizer(
+        base_mechanism=config,
         compress_columns=True,
     )
     rng = np.random.default_rng(0)
@@ -122,7 +122,7 @@ class CalibrationTest(parameterized.TestCase):
       return
     rng = np.random.default_rng(0)
     data = _make_skewed_dataset(rng)
-    result = mechanism.calibrate(epsilon=1e-3, delta=1e-5)(rng, data)
+    result = dpsynth.calibrate(mechanism, epsilon=1e-3, delta=1e-5)(rng, data)
     self.assertIsInstance(result, common.DiscreteMechanismResult)
 
 

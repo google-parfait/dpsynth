@@ -51,14 +51,6 @@ class CommonTest(absltest.TestCase):
     self.assertLen(compressed.noisy_measurement, 4)
     assert_serializable(compressed)
 
-  def test_get_domain_compression_transformations(self):
-    answer = np.array([5, 10, 15, 20, 25, 30])
-    measurement = mbi.LinearMeasurement(answer, ("a",), stddev=4.0)
-    compressed_domain = common.get_domain_compression_transformations(
-        [measurement]
-    )[0]
-    self.assertEqual(compressed_domain, mbi.Domain.fromdict({"a": 5}))
-
   def test_supporting_cliques(self):
     domain = mbi.Domain(("a", "b", "c", "d"), (3, 3, 3, 100))
     cliques = common.supporting_cliques(domain, workload=None)

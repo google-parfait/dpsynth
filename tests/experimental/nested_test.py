@@ -57,13 +57,13 @@ class NestedTabularConfigTest(parameterized.TestCase):
 
   def test_calibrate_returns_new_instance(self):
     schema = self._make_schema()
-    synth = nested.NestedTabularConfig()
+    synth = nested.NestedTabularSynthesizer()
     calibrated = synth.configure(schema, budget=10.0)
     self.assertIsInstance(calibrated, nested.NestedTabularMechanism)
 
   def test_dp_event_is_composed(self):
     schema = self._make_schema()
-    synth = nested.NestedTabularConfig()
+    synth = nested.NestedTabularSynthesizer()
     calibrated = synth.configure(schema, budget=10.0)
     event = calibrated.dp_event
     self.assertIsInstance(event, dp_accounting.ComposedDpEvent)
@@ -74,7 +74,7 @@ class NestedTabularConfigTest(parameterized.TestCase):
   @parameterized.parameters((False, None), (True, 6))
   def test_end_to_end(self, compress_columns, num_rows):
     schema = self._make_schema()
-    synth = nested.NestedTabularConfig(compress_columns=compress_columns)
+    synth = nested.NestedTabularSynthesizer(compress_columns=compress_columns)
     calibrated = synth.configure(schema, budget=100.0)
     rng = np.random.default_rng(42)
     data = {
@@ -123,7 +123,7 @@ class NestedTabularConfigTest(parameterized.TestCase):
         shared_schema=shared_schema,
         per_type_schemas=per_type_schemas,
     )
-    synth = nested.NestedTabularConfig()
+    synth = nested.NestedTabularSynthesizer()
     calibrated = synth.configure(schema, budget=100.0)
     self.assertNotIn('marker', calibrated.detail_synths)
     self.assertIn('click', calibrated.detail_synths)
@@ -142,6 +142,15 @@ class NestedTabularConfigTest(parameterized.TestCase):
     self.assertIn('marker', result.synthetic_data)
     self.assertIn('platform', result.synthetic_data['marker'].columns)
     self.assertLen(result.synthetic_data['marker'].columns, 1)
+
+  def test_nested_tabular_config_deprecated(self):
+    with self.assertWarnsRegex(
+        DeprecationWarning,
+        'NestedTabularConfig is deprecated. Use NestedTabularSynthesizer'
+        ' instead.',
+    ):
+      synth = nested.NestedTabularConfig()
+    self.assertIsInstance(synth, nested.NestedTabularSynthesizer)
 
 
 def load_tests(loader, tests, ignore):

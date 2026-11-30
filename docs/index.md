@@ -71,8 +71,8 @@ modules are actively being developed and expanded.
 
 ## Quickstart
 
-For tabular datasets that fit in single-machine memory, `dpsynth.TabularConfig`
-operates directly on Pandas DataFrames. See
+For tabular datasets that fit in single-machine memory,
+`dpsynth.TabularSynthesizer` operates directly on Pandas DataFrames. See
 [Specifying Attribute Domains](specifying_domains.md) for how to construct or
 infer attribute domains for your schema. In the example below, we load the
 predefined domain specification for the UCI Adult dataset from
@@ -86,10 +86,10 @@ import pandas as pd
 domains = dpsynth.from_yaml("examples/datasets/adult_domain.yaml")
 sensitive_df = pd.read_csv("examples/datasets/adult.csv")
 
-config = dpsynth.TabularConfig(
-    discrete_mechanism=dpsynth.MSTConfig(),
+synth = dpsynth.TabularSynthesizer(
+    base_mechanism=dpsynth.MSTConfig(),
 )
-mechanism = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-6)
+mechanism = dpsynth.calibrate(synth, domains, epsilon=1.0, delta=1e-6)
 result = mechanism(np.random.default_rng(), sensitive_df)
 synthetic_df = result.synthetic_data
 ```

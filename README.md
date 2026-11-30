@@ -10,27 +10,24 @@ satisfying differential privacy.
 
 📖 **[Full documentation on ReadTheDocs](https://dpsynth.readthedocs.io/en/latest/)**
 
-> [!WARNING]
-> **This library is under active development.** While we expect the core
-> public-facing APIs (`MechanismConfig`, `CalibratedMechanism`) to remain
-> mostly unchanged, you may still encounter bugs, rough edges, or evolving
-> internals. Standard tabular data settings (categorical and numerical
-> attributes, single-table schemas) are the most mature and well-tested and
-> should work well out-of-the-box, while newer modalities in experimental and
-> research modules are still being developed, stress-tested, and improved.
->
-> We have a long roadmap of features we plan to add. In the meantime, we
-> welcome early adopters to:
->
-> *   **Try it out** on your own datasets and use cases.
-> *   **Report issues** — bugs, confusing behavior, or sharp edges.
-> *   **Benchmark it** against other DP synthetic data implementations.
-> *   **Suggest features** that would be valuable for your workflows.
-> *   **Contribute** — whether it's a GitHub issue, pull request, new mechanism,
->     bug fix, or added functionality, contributions are welcome!
->
-> Your feedback directly shapes the library's direction. Thank you for your
-> patience as we build toward a stable release!
+## API Stability and Compatibility
+
+DPSynth follows [Semantic Versioning](https://semver.org/) for its curated
+public API: everything exported from top-level `dpsynth` (`__all__`) and the
+public subpackages `dpsynth.relational`, `dpsynth.pipeline`, `dpsynth.training`,
+and `dpsynth.adapters.*`. We do not make breaking changes to the public API in
+patch releases, and any breaking changes in future minor releases will include
+deprecation warnings where practical along with migration notes in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+Internal submodules (`dpsynth.core.*`, `dpsynth.statistical.*`, and `_`-prefixed
+modules) and `dpsynth.experimental.*` are outside the stability contract and may
+change without notice. Standard tabular and discrete synthesis are the most
+mature and well-tested; newer modalities in `dpsynth.training` and
+`dpsynth.experimental` continue to evolve faster.
+
+We welcome issues, benchmarks, feature requests, and pull requests on
+[GitHub](https://github.com/google-parfait/dpsynth/issues).
 
 ## Scope and Design Philosophy
 
@@ -47,10 +44,10 @@ DP mechanisms that naturally compose and build on top of each other:
 *   **Supported Modalities**:
     *   **Discrete**: Low-level discrete, integer-encoded datasets via
         marginal-based mechanisms
-        ([`DiscreteConfig`](dpsynth/statistical/discrete.py),
+        ([`DiscreteSynthesizer`](dpsynth/statistical/discrete.py),
         [`statistical/base/`](dpsynth/statistical/base/README.md)).
     *   **Tabular (Single-Table)**: Categorical, numerical, and open-set
-        attributes ([`TabularConfig`](dpsynth/statistical/_tabular.py)).
+        attributes ([`TabularSynthesizer`](dpsynth/statistical/_tabular.py)).
     *   **Relational (Multi-Table)**: Multi-table databases with foreign-key
         hierarchies and referential integrity
         ([`dpsynth.relational`](dpsynth/relational/synthesizer.py)).
@@ -64,11 +61,9 @@ DP mechanisms that naturally compose and build on top of each other:
 *   **Maturity and API Stability**: While the library supports these different
     modalities, they are currently at different levels of maturity. Basic
     tabular and discrete synthesis are the most mature and well-tested, whereas
-    other modalities in experimental and research modules are still actively
-    being developed, stress-tested, and improved. We expect the overall
-    public-facing APIs (`MechanismConfig` and `CalibratedMechanism`) to remain
-    mostly unchanged, and future changes should mostly (though not guaranteed)
-    impact internal implementations rather than the public-facing APIs.
+    other modalities in `dpsynth.training` and `dpsynth.experimental` continue
+    to evolve faster. See [API Stability and Compatibility](#api-stability-and-compatibility)
+    above for our backwards-compatibility policy.
 *   **Why Co-Development Matters**: State-of-the-art mechanisms for text data
     (such as [ACTG](https://arxiv.org/abs/2510.18232) and
     [MAPLE](https://arxiv.org/abs/2603.19258)) depend directly on
@@ -103,9 +98,9 @@ principles:
     mechanism is structured around two lightweight abstractions (detailed in
     [`docs/mechanism_api.md`](docs/mechanism_api.md)):
     *   `MechanismConfig`: A serializable, frozen configuration recipe that
-        defines `configure(domain, zcdp_rho=...)` and
-        `calibrate(domain, epsilon=..., delta=...)` to bind a domain and privacy
-        budget and return a `CalibratedMechanism`.
+        defines `configure(domain, budget=...)` and works with
+        `dpsynth.calibrate(config, domain, epsilon=..., delta=...)` to bind a
+        domain and privacy budget and return a `CalibratedMechanism`.
     *   `CalibratedMechanism`: An immutable, runnable instance exposing
         `dp_event` (an exact characterization of privacy properties via
         `dp_accounting`) and `__call__(rng, data)` to execute on sensitive data.
@@ -131,12 +126,12 @@ principles:
 
 DPSynth contains **two independent implementations** of differentially private
 synthetic data generation. While both produce synthetic data using the same
-underlying mathematical principles (marginal measurement + Private-PGM
+underlying mathematical principles (marginal measurement + MBI
 inference), they were developed independently and have different trade-offs:
 
 ### 1. In-Memory (Local) Mode
 
-**Entry point:** [`dpsynth.TabularConfig`](dpsynth/__init__.py) (backed by
+**Entry point:** [`dpsynth.TabularSynthesizer`](dpsynth/__init__.py) (backed by
 [`statistical/_tabular.py`](dpsynth/statistical/_tabular.py))
 
 Designed for **datasets that fit in memory** (e.g., Pandas DataFrames). We have
@@ -156,7 +151,7 @@ number of attributes and domain sizes. This code path:
 ### 2. Scalable Pipeline Mode
 
 **Entry point:**
-[`data_generation.generate()`](dpsynth/data_generation.py)
+[`dpsynth.pipeline.generate()`](dpsynth/pipeline/__init__.py)
 
 Built for **large-scale data** that may not fit on a single machine. This code
 path:
@@ -229,7 +224,7 @@ These modules are used by both the in-memory and pipeline code paths:
     utilities like domain compression.
 *   **[`statistical/_tabular.py`](dpsynth/statistical/_tabular.py)**: The
     end-to-end in-memory generation pipeline. This is what
-    `dpsynth.TabularConfig` exposes.
+    `dpsynth.TabularSynthesizer` exposes.
 *   **[`statistical/`](dpsynth/statistical/)**: Locally-optimized DP primitives
     for quantiles and partition selection (NumPy/SciPy-based).
 *   **[`adapters/pydantic.py`](dpsynth/adapters/pydantic.py)**: API for synthesizing
@@ -244,7 +239,7 @@ These modules are used by both the in-memory and pipeline code paths:
     ](dpsynth/pipeline_transformations/README.md)**:
     Distributed Beam implementations of DP primitives, derivations, and final
     sample synthesis.
-*   **[`data_generation.py`](dpsynth/data_generation.py)**: High-level API for
+*   **[`pipeline/`](dpsynth/pipeline/__init__.py)**: High-level API for
     generating synthetic data in data pipelines using `pipeline_dp`.
 *   **[`diagnostic_info.proto`](dpsynth/diagnostic_info.proto)**: Proto
     definition for tracking DP accounting and utility metrics during pipeline
@@ -254,7 +249,7 @@ These modules are used by both the in-memory and pipeline code paths:
 
 *   **[`statistical/postprocessing.py`](dpsynth/statistical/postprocessing.py)**: Utilities for
     post-processing pre-computed noisy marginals into synthetic data via
-    Private-PGM, without running DPSynth's own DP measurement step.
+    MBI, without running DPSynth's own DP measurement step.
 
 ### Examples
 
@@ -266,9 +261,9 @@ These modules are used by both the in-memory and pipeline code paths:
 
 | Scenario | Recommended |
 |---|---|
-| Fits in memory, Pandas workflow | **In-Memory** (`dpsynth.TabularConfig`) |
-| Discrete data, precomputed marginals | **In-Memory** (`dpsynth.DiscreteConfig`) |
-| Large-scale, distributed processing | **Pipeline** (`data_generation`) |
+| Fits in memory, Pandas workflow | **In-Memory** (`dpsynth.TabularSynthesizer`) |
+| Discrete data, precomputed marginals | **In-Memory** (`dpsynth.DiscreteSynthesizer`) |
+| Large-scale, distributed processing | **Pipeline** (`dpsynth.pipeline`) |
 | Marginals from an external system | **Post-Processing** |
 | Prototyping / experimental features | **In-Memory** (more flexible) |
 

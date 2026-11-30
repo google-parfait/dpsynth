@@ -36,8 +36,8 @@ Domain Specification (``dpsynth``)
 
 The ``domain`` module provides dataclasses for describing the schema of a
 tabular dataset.  Each column is represented by one of the attribute types
-below.  Pass a mapping of column names to attribute objects as the ``domains``
-argument to :class:`~dpsynth.TabularConfig`.
+below.  Pass a mapping of column names to attribute objects as the ``schema``
+argument to :func:`~dpsynth.calibrate`.
 
 .. autosummary::
    :toctree: _autosummary
@@ -126,7 +126,7 @@ The primary entry point for generating differentially private synthetic data fro
    :nosignatures:
    :template: autosummary/class.rst
 
-   TabularConfig
+   TabularSynthesizer
    TabularMechanism
    DataGenerationResult
    TabularCodec
@@ -139,7 +139,7 @@ Discrete Mechanisms (``dpsynth``)
 .. currentmodule:: dpsynth
 
 Discrete mechanisms operate on pre-discretized integer datasets
-(:class:`mbi.Dataset`).  :class:`~dpsynth.TabularConfig` applies them internally
+(:class:`mbi.Dataset`).  :class:`~dpsynth.TabularSynthesizer` applies them internally
 after encoding your DataFrame.  Use them directly only if you already have a
 discrete dataset.
 
@@ -147,8 +147,8 @@ Mechanism Configs
 -----------------
 
 Each config class corresponds to a published DP synthesis algorithm.  Pass one
-as the ``discrete_mechanism`` argument to :class:`~dpsynth.TabularConfig`,
-or use :class:`~dpsynth.DiscreteConfig` to add one-way
+as the ``base_mechanism`` argument to :class:`~dpsynth.TabularSynthesizer`,
+or use :class:`~dpsynth.DiscreteSynthesizer` to add one-way
 marginal measurement and domain compression.
 
 .. autosummary::
@@ -162,10 +162,10 @@ marginal measurement and domain compression.
    DirectConfig
    SWIFTConfig
 
-DiscreteConfig and DiscreteMechanism
-------------------------------------
+DiscreteSynthesizer and DiscreteMechanism
+-----------------------------------------
 
-:class:`DiscreteConfig` wraps any of the mechanism configs above with one-way
+:class:`DiscreteSynthesizer` wraps any of the mechanism configs above with one-way
 marginal pre-measurement and optional domain compression. When calibrated, it
 produces a runnable :class:`DiscreteMechanism`. This is the recommended entry
 point when you have a pre-discretized table.
@@ -175,5 +175,5 @@ point when you have a pre-discretized table.
    :nosignatures:
    :template: autosummary/class.rst
 
-   DiscreteConfig
+   DiscreteSynthesizer
    DiscreteMechanism

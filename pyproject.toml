@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpsynth"
-description = "Differentially Private Synthetic Tabular Data Generation"
+description = "Differentially Private Synthetic Data Generation"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = {file = "LICENSE"}
@@ -18,19 +18,18 @@ dependencies = [
     "absl-py",
     "attrs",
     "cattrs",
+    "dp-accounting>=0.7.0",
     "etils[epath]",
-    "fancyflags",
+    "jax>=0.8.1",
+    "mbi>=2.1.0",
+    "more-itertools",
+    "networkx",
     "numpy",
     "pandas",
     "pydantic>=2.0",
     "pyyaml",
-    "dp_accounting @ git+https://github.com/google/differential-privacy.git#subdirectory=python/dp_accounting",
-    "jax[cpu]==0.11.0",
-    "more-itertools",
-    "networkx",
     "scipy",
     "tqdm",
-    "mbi @ git+https://github.com/ryan112358/mbi.git",
 ]
 dynamic = ["version"]
 
@@ -57,10 +56,10 @@ dev = [
 ]
 training = [
     "flax",
-    "google-tunix @ git+https://github.com/google/tunix.git",
+    "google-tunix>=0.1.8",
     "qwix",
     "google-genai>=2.0",
-    "jax-privacy @ git+https://github.com/google-parfait/jax_privacy.git",
+    "jax-privacy>=2.5.0",
     "optax",
     # Transitive google-tunix dep; v5 lazy aliases import torch when absent.
     "transformers<5",
@@ -76,12 +75,15 @@ examples = [
     "kagglehub",
     "scikit-learn",
     "sdmetrics",
+    "simple-parsing",
 ]
 
 [tool.setuptools.dynamic]
 version = {attr = "dpsynth.__version__"}
 
 [tool.setuptools.packages.find]
+include = ["dpsynth*"]
+exclude = ["*_test.py", "tests*", "examples*", "docs*"]
 namespaces = false
 
 [tool.pytest.ini_options]

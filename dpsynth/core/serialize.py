@@ -65,11 +65,38 @@ def _unstructure_dataclass(cl: type[Any], conv: cattrs.Converter) -> Any:
   return lambda obj: {'type': obj.__class__.__name__, **base_fn(obj)}
 
 
+def _normalize_legacy_fields(cls: type[Any], data: Any) -> Any:
+  """Remaps legacy TabularConfig field names in YAML dicts."""
+  if (
+      not isinstance(data, Mapping)
+      or 'discrete_mechanism' not in data
+      or (
+          cls.__name__ != 'TabularConfig'
+          and data.get('type') != 'TabularConfig'
+      )
+  ):
+    return data
+  if 'base_mechanism' in data:
+    raise ValueError(
+        'Cannot specify both base_mechanism and discrete_mechanism.'
+    )
+  remapped = dict(data)
+  remapped['base_mechanism'] = remapped.pop('discrete_mechanism')
+  return remapped
+
+
+def _structure_dataclass(cl: type[Any], conv: cattrs.Converter) -> Any:
+  base_fn = cattrs.gen.make_dict_structure_fn(cl, conv)
+  return lambda data, target: base_fn(
+      _normalize_legacy_fields(target, data), target
+  )
+
+
 def _structure_polymorphic(data: Any, _: Any, conv: cattrs.Converter) -> Any:
   if isinstance(data, Mapping) and 'type' in data:
     cls = _resolve_type(data['type'])
     if cls is not None:
-      return cattrs.gen.make_dict_structure_fn(cls, conv)(data, cls)
+      return _structure_dataclass(cls, conv)(data, cls)
     raise ValueError(f"Unknown type: '{data['type']}'")
   return data
 
@@ -110,6 +137,9 @@ def _make_converter() -> cattrs.Converter:
   )
 
   # 2. Polymorphic structuring for abstract base classes and unions
+  conv.register_structure_hook_factory(
+      dataclasses.is_dataclass, lambda cl: _structure_dataclass(cl, conv)
+  )
   conv.register_structure_hook(
       api.MechanismConfig, lambda data, _: _structure_polymorphic(data, _, conv)
   )
@@ -208,9 +238,7 @@ def from_yaml(
       type_name = data['type']
       target_cls = _resolve_type(type_name)
       if target_cls is not None:
-        return cattrs.gen.make_dict_structure_fn(target_cls, converter)(
-            data, target_cls
-        )
+        return _structure_dataclass(target_cls, converter)(data, target_cls)
       raise ValueError(f"Unknown type: '{type_name}'")
     if data and all(
         isinstance(v, Mapping) and 'type' in v for v in data.values()
