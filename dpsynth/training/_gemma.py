@@ -57,6 +57,7 @@ _DEFAULT_LORA_TARGETS = (
     r'.*q_einsum|.*k_einsum|.*kv_einsum|.*qkv_einsum|.*attn_vec_einsum'
     r'|.*gate_proj|.*up_proj|.*down_proj'
 )
+_LOGIT_CHUNK_SIZE = 512
 
 _GCS = 'gs://gemma-data/checkpoints'
 _31B_PT = getattr(gemma4_params, 'GEMMA4_31B_PT', f'{_GCS}/gemma4-31b-pt')
@@ -109,7 +110,7 @@ def load_gemma(
     checkpoint_path: epath.PathLike | None = None,
     mesh: jax.sharding.Mesh | None = None,
     remat: RematConfig = RematConfig.BLOCK,
-) -> nnx.Module:
+) -> gemma4_model.Gemma4:
   """Loads a Gemma model with LoRA adapters.
 
   Args:
@@ -160,11 +161,13 @@ def load_gemma(
       rngs=nnx.Rngs(0),
       skip_nnx_init=True,
   )
-  assert isinstance(lora_model, nnx.Module)
+  assert isinstance(lora_model, gemma4_model.Gemma4)
   lora_model.set_attributes(qwix_rngs=nnx.Rngs(0))
 
   @nnx.jit
-  def _init_lora(m: nnx.Module, tok: jax.Array, msk: jax.Array) -> nnx.Module:
+  def _init_lora(
+      m: gemma4_model.Gemma4, tok: jax.Array, msk: jax.Array
+  ) -> gemma4_model.Gemma4:
     logits, _ = m(tok, attention_mask=msk)
     _ = jnp.sum(logits)
     if mesh is not None:
@@ -374,6 +377,36 @@ class GemmaSampler:
     return results
 
 
+def _token_loss(
+    module: gemma4_model.Gemma4,
+    input_tokens: _sequence_model.TokenBatch,
+    chunk_size: int = _LOGIT_CHUNK_SIZE,
+) -> jax.Array:
+  """Computes [B, L - 1] float32 cross-entropy from [B, L] input tokens."""
+  _, seq_len = input_tokens.shape
+  mask = jnp.tri(seq_len, dtype=jnp.bool_)[jnp.newaxis]
+  hidden, _ = module(input_tokens, attention_mask=mask, skip_lm_head=True)
+  hidden = hidden[:, :-1, :]
+  targets = input_tokens[:, 1:]
+
+  def _head_loss(pair):
+    h, t = pair
+    logits = module.compute_final_logits(h).astype(jnp.float32)
+    return optax.softmax_cross_entropy_with_integer_labels(logits, t)
+
+  # Skip checkpointed chunking on single-chunk sequences to avoid recomputing
+  # the LM head in backward when it saves no peak HBM.
+  if targets.shape[1] <= chunk_size:
+    return _head_loss((hidden, targets))
+
+  # Chunk the 262k-vocab projection so peak logit HBM scales with chunk_size
+  # rather than full sequence length (~1 MiB per token per chip).
+  xs = (hidden.swapaxes(0, 1), targets.swapaxes(0, 1))
+  # Remat each chunk's logits so backward recomputes instead of storing them.
+  loss_fn = jax.checkpoint(_head_loss)
+  return jax.lax.map(loss_fn, xs, batch_size=chunk_size).swapaxes(0, 1)
+
+
 def load_gemma_sequence_model(
     model: ModelName,
     *,
@@ -381,8 +414,11 @@ def load_gemma_sequence_model(
     checkpoint_path: epath.PathLike | None = None,
     mesh: jax.sharding.Mesh | None = None,
     remat: RematConfig = RematConfig.BLOCK,
+    logit_chunk_size: int = _LOGIT_CHUNK_SIZE,
 ) -> _sequence_model.SequenceModel:
   """Loads a LoRA-wrapped Gemma 4 model as a ``SequenceModel``."""
+  if logit_chunk_size <= 0:
+    raise ValueError(f'logit_chunk_size must be positive: {logit_chunk_size}.')
   loaded = load_gemma(
       model,
       lora_rank=lora_rank,
@@ -402,6 +438,10 @@ def load_gemma_sequence_model(
     logits, _ = merged(tokens, attention_mask=mask)
     return logits
 
+  def token_loss_fn(params: Any, tokens: jax.Array) -> jax.Array:
+    merged = nnx.merge(graphdef, params, frozen_params)
+    return _token_loss(merged, tokens, chunk_size=logit_chunk_size)
+
   def sample_fn(
       params: Any, prompts: Sequence[str], max_seq_length: int
   ) -> list[str]:
@@ -413,4 +453,5 @@ def load_gemma_sequence_model(
       forward_fn=forward_fn,
       tokenize_fn=tokenize_example,
       sample_fn=sample_fn,
+      token_loss_fn=token_loss_fn,
   )

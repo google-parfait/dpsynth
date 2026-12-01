@@ -100,9 +100,20 @@ def _make_tiny_lora_model(vocab_size=8, embed_dim=4, lora_rank=2):
           embed_dim, lora_rank, vocab_size, base_module=base, rngs=rngs
       )
 
-    def __call__(self, tokens, *args, **kwargs):
+    def compute_final_logits(self, x):
+      return self.lora(x)
+
+    def __call__(
+        self, tokens, *args, attention_mask=None, skip_lm_head=False, **kwargs
+    ):
       del args, kwargs
-      return self.lora(self.embed(tokens)), None
+      if attention_mask is not None:
+        seq_len = tokens.shape[-1]
+        if attention_mask.shape != (1, seq_len, seq_len):
+          raise ValueError(f'Bad mask shape: {attention_mask.shape}.')
+      hidden = self.embed(tokens)
+      out = hidden if skip_lm_head else self.compute_final_logits(hidden)
+      return out, None
 
   return TinyLoraModel(nnx.Rngs(0))
 
@@ -177,8 +188,33 @@ class SequenceModelLossFnTest(parameterized.TestCase):
     )
     self.assertAlmostEqual(float(loss), scale * math.log(_VOCAB_SIZE), places=5)
 
+  @parameterized.named_parameters(
+      ('per_example_tokens', 'per_example_tokens', 1.0),
+      ('sequence_length', 'sequence_length', 0.5),
+  )
+  def test_token_loss_fn_bypasses_forward_fn(self, loss_normalization, scale):
+    def fail_forward(params, tokens):
+      del params, tokens
+      raise AssertionError('forward_fn should not be called')
 
-class GemmaModelTest(absltest.TestCase):
+    token_loss = lambda params, tokens: jnp.full(
+        (tokens.shape[0], tokens.shape[1] - 1), math.log(_VOCAB_SIZE)
+    )
+    seq_model = dataclasses.replace(
+        _uniform_sequence_model(),
+        forward_fn=fail_forward,
+        token_loss_fn=token_loss,
+    )
+    loss, _ = seq_model.loss_fn(
+        {},
+        _HALF_MASKED_BATCH,
+        jax.random.key(0),
+        loss_normalization=loss_normalization,
+    )
+    self.assertAlmostEqual(float(loss), scale * math.log(_VOCAB_SIZE), places=5)
+
+
+class GemmaModelTest(parameterized.TestCase):
 
   def test_validate_model_name_presets(self):
     for name in typing.get_args(model.ModelName):
@@ -255,6 +291,7 @@ class GemmaModelTest(absltest.TestCase):
       samples = seq_model.sample_fn(seq_model.params, ['q1'], 512)
 
     self.assertIsInstance(seq_model, dp_sft.SequenceModel)
+    self.assertIsNotNone(seq_model.token_loss_fn)
     self.assertEqual(seq_model.tokenize_fn(('p', 'r')), fake_example)
     self.assertEqual(samples, ['gen_q1'])
     batch = {
@@ -264,6 +301,67 @@ class GemmaModelTest(absltest.TestCase):
     loss, aux = seq_model.loss_fn(seq_model.params, batch, jax.random.key(0))
     self.assertTrue(jnp.isfinite(loss))
     self.assertIn('loss', aux)
+
+  @parameterized.parameters(0, -1)
+  def test_load_gemma_sequence_model_invalid_chunk_size(self, chunk_size):
+    with self.assertRaises(ValueError):
+      dp_sft.load_gemma_sequence_model(
+          'gemma4_e2b_it', logit_chunk_size=chunk_size
+      )
+
+  @parameterized.named_parameters(
+      ('exact_chunks', 2, 13, 4),
+      ('remainder_chunks', 3, 11, 4),
+      ('single_chunk', 2, 9, 8),
+      ('unit_chunk', 2, 4, 1),
+  )
+  def test_chunked_cross_entropy_matches_unchunked(
+      self, batch_size, seq_len, chunk_size
+  ):
+    rng = np.random.default_rng(seq_len * 31 + chunk_size)
+    vocab_size = 12
+    tiny_model = _make_tiny_lora_model(vocab_size=vocab_size, embed_dim=6)
+    with mock.patch.object(model, 'load_gemma', return_value=tiny_model):
+      chunked_model = dp_sft.load_gemma_sequence_model(
+          'gemma4_e2b_it', logit_chunk_size=chunk_size
+      )
+    unchunked_model = dataclasses.replace(chunked_model, token_loss_fn=None)
+
+    batch = {
+        'input_tokens': jnp.asarray(
+            rng.integers(0, vocab_size, size=(batch_size, seq_len)),
+            dtype=jnp.int32,
+        ),
+        'loss_mask': jnp.asarray(
+            rng.integers(0, 2, size=(batch_size, seq_len)), dtype=jnp.int32
+        ),
+    }
+    # Ensure at least one active token per example.
+    batch['loss_mask'] = batch['loss_mask'].at[:, -1].set(1)
+
+    with mock.patch.object(jax.lax, 'map', wraps=jax.lax.map) as map_spy:
+      grad_chunked = jax_privacy.clipped_grad(
+          lambda p, b: chunked_model.loss_fn(p, b, jax.random.key(0)),
+          l2_clip_norm=1.0,
+          has_aux=True,
+          batch_argnums=1,
+      )
+      c_grads, c_aux = grad_chunked(chunked_model.params, batch)
+    self.assertEqual(map_spy.called, seq_len - 1 > chunk_size)
+
+    grad_ref = jax_privacy.clipped_grad(
+        lambda p, b: unchunked_model.loss_fn(p, b, jax.random.key(0)),
+        l2_clip_norm=1.0,
+        has_aux=True,
+        batch_argnums=1,
+    )
+    r_grads, r_aux = grad_ref(unchunked_model.params, batch)
+
+    np.testing.assert_allclose(
+        c_aux.aux['loss'], r_aux.aux['loss'], rtol=1e-5, atol=1e-5
+    )
+    for cg, rg in zip(jax.tree.leaves(c_grads), jax.tree.leaves(r_grads)):
+      np.testing.assert_allclose(cg, rg, rtol=1e-5, atol=1e-5)
 
   def test_tokenize_example_unpadded(self):
     fake_sp = mock.Mock()

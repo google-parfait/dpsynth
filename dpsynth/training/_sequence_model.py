@@ -36,6 +36,7 @@ MaxSeqLength = int
 TokenizedExample = dict[str, np.typing.NDArray[np.int32]]
 
 ForwardFn = Callable[[Params, TokenBatch], Logits]
+TokenLossFn = Callable[[Params, TokenBatch], jax.Array]
 TokenizeFn = Callable[[tuple[Prompt, Response]], TokenizedExample]
 SampleFn = Callable[[Params, Sequence[Prompt], MaxSeqLength], list[Response]]
 
@@ -61,12 +62,16 @@ class SequenceModel:
       response)`` pair to unpadded 1D host NumPy ``int32`` arrays.
     sample_fn: Optional ``(params, prompts, max_seq_length) -> responses``
       function for generating responses from trained parameters.
+    token_loss_fn: Optional ``(params, tokens) -> per_token_losses`` function
+      returning ``float32`` next-token cross-entropy ``[B, L - 1]`` without
+      materializing full vocabulary logits.
   """
 
   params: Params
   forward_fn: ForwardFn
   tokenize_fn: TokenizeFn
   sample_fn: SampleFn | None = None
+  token_loss_fn: TokenLossFn | None = None
 
   def loss_fn(
       self,
@@ -97,11 +102,16 @@ class SequenceModel:
     del prng  # Deterministic forward pass (no dropout during DP training).
     input_tokens = data['input_tokens']
     loss_mask = data['loss_mask']
-    # Compute cross-entropy in float32 to avoid bfloat16 logsumexp/loss issues.
-    logits = self.forward_fn(params, input_tokens)[:, :-1].astype(jnp.float32)
-    targets = input_tokens[:, 1:]
+    if self.token_loss_fn is not None:
+      pt_losses = self.token_loss_fn(params, input_tokens).astype(jnp.float32)
+    else:
+      # Compute cross-entropy in float32 to avoid bfloat16 logsumexp issues.
+      logits = self.forward_fn(params, input_tokens)[:, :-1].astype(jnp.float32)
+      targets = input_tokens[:, 1:]
+      pt_losses = optax.softmax_cross_entropy_with_integer_labels(
+          logits, targets
+      )
     mask = loss_mask[:, 1:]
-    pt_losses = optax.softmax_cross_entropy_with_integer_labels(logits, targets)
     num_tokens = mask.size
     if loss_normalization == 'per_example_tokens':
       num_tokens = jnp.maximum(jnp.sum(mask), 1.0)
