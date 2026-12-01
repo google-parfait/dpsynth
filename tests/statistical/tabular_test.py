@@ -182,8 +182,8 @@ class DataGenerationV3Test(parameterized.TestCase):
     }
     df = pd.DataFrame({'A': ['a', 'b', 'c'], 'B': ['x', 'y', 'z']})
     rng = np.random.default_rng(0)
-    calibrated = TabularConfig().calibrate(
-        domains, epsilon=epsilon, delta=delta
+    calibrated = dpsynth.calibrate(
+        TabularConfig(), domains, epsilon=epsilon, delta=delta
     )
     result = calibrated(rng, df)
     self.assertIsInstance(result.codec, dpsynth.TabularCodec)
@@ -221,19 +221,9 @@ class DataGenerationV3Test(parameterized.TestCase):
         'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b', 'c']),
     }
     config = TabularConfig()
-    # Passing domain positionally works via both method and top-level function.
-    with self.assertWarnsRegex(
-        DeprecationWarning,
-        'MechanismConfig.calibrate is deprecated. Use dpsynth.calibrate'
-        ' instead.',
-    ):
-      calibrated = config.calibrate(domains, epsilon=1.0, delta=1e-5)
+    calibrated = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertIsNotNone(calibrated)
-    calibrated_top = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
-    self.assertEqual(calibrated.dp_event, calibrated_top.dp_event)
     # Passing domain as keyword argument raises TypeError.
-    with self.assertRaises(TypeError):
-      config.calibrate(domain=domains, epsilon=1.0, delta=1e-5)  # pyrefly: ignore[unexpected-keyword]
     with self.assertRaises(TypeError):
       dpsynth.calibrate(config, domain=domains, epsilon=1.0, delta=1e-5)  # pyrefly: ignore[unexpected-keyword]
 
@@ -450,17 +440,7 @@ class DataGenerationV3Test(parameterized.TestCase):
     calibrated = preset.configure(domains, budget=100.0)
     self.assertIsInstance(calibrated, dpsynth.TabularMechanism)
 
-  def test_configure_schema_overrides_domains(self):
-    old = {'A': dpsynth.CategoricalAttribute(possible_values=['a', 'b'])}
-    new = {
-        'X': dpsynth.CategoricalAttribute(possible_values=['x', 'y', 'z']),
-        'Y': dpsynth.CategoricalAttribute(possible_values=['1', '2']),
-    }
-    config = TabularConfig(domains=old)
-    calibrated = config.configure(new, budget=100.0)
-    self.assertSetEqual(set(calibrated.schema.keys()), {'X', 'Y'})
-
-  def test_configure_no_schema_no_domains_raises(self):
+  def test_configure_no_schema_raises(self):
     config = TabularConfig()
     with self.assertRaisesRegex(ValueError, 'No schema provided'):
       config.configure(budget=100.0)
@@ -481,7 +461,7 @@ class DataGenerationV3Test(parameterized.TestCase):
         'TabularSynthesizer is deprecated. Use TabularConfig for configuration '
         'and TabularMechanism for the calibrated runnable mechanism.',
     ):
-      _tabular.TabularSynthesizer(domains={})
+      _tabular.TabularSynthesizer()
 
   def test_compress_columns(self):
     domains = {

@@ -166,7 +166,9 @@ def create_calibrated_mechanism(
       num_permutation_slots=num_permutation_slots,
       exploration_strategy=exploration_strategy,
   )
-  mechanism = config.calibrate(table_domains, epsilon=epsilon, delta=delta)
+  mechanism = dpsynth.calibrate(
+      config, table_domains, epsilon=epsilon, delta=delta
+  )
   assert isinstance(mechanism, rel_synth.MultiTableMechanism)
   logging.info('Mechanism calibrated successfully.')
   return mechanism

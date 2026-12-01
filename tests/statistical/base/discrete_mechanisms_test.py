@@ -122,7 +122,7 @@ class CalibrationTest(parameterized.TestCase):
       return
     rng = np.random.default_rng(0)
     data = _make_skewed_dataset(rng)
-    result = mechanism.calibrate(epsilon=1e-3, delta=1e-5)(rng, data)
+    result = dpsynth.calibrate(mechanism, epsilon=1e-3, delta=1e-5)(rng, data)
     self.assertIsInstance(result, common.DiscreteMechanismResult)
 
 

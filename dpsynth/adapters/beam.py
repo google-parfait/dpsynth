@@ -407,7 +407,9 @@ def execute(
 
   Usage::
 
-      mech = dpsynth.TabularConfig().calibrate(domains, epsilon=1.0, delta=1e-6)
+      mech = dpsynth.calibrate(
+          dpsynth.TabularConfig(), domains, epsilon=1.0, delta=1e-6
+      )
       result = beam.execute(mech, rng, create_rows_fn)
 
   Args:

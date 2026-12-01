@@ -387,7 +387,6 @@ class TabularConfig(_mechanism.MechanismConfig):
       synthetic_df = result.synthetic_data
 
   Attributes:
-    domains: Mapping from column names to attribute domain specifications.
     discrete_mechanism: The mechanism to run on the discretized data.
     numerical_bins: Number of bins for numerical attribute discretization.
     numerical_epsilon_ratio: Ratio by which privacy budget epsilon increases at
@@ -405,7 +404,6 @@ class TabularConfig(_mechanism.MechanismConfig):
       mbi.extensions.synthetic_data) to generate synthetic data from the model.
   """
 
-  domains: Mapping[str, domain.AttributeType] | None = None
   discrete_mechanism: _mechanism.MechanismConfig = mst.MSTConfig()
   numerical_bins: int = 32
   numerical_epsilon_ratio: float = 1.0
@@ -466,17 +464,10 @@ class TabularConfig(_mechanism.MechanismConfig):
     Raises:
       ValueError: If open-set attributes exist but delta is 0.
     """
-    if schema is not None and isinstance(schema, domain.Schema):
-      pass
-    elif schema is not None:
+    if schema is None:
+      raise ValueError('No schema provided. Pass schema to configure().')
+    if not isinstance(schema, domain.Schema):
       schema = domain.Schema(schema)
-    elif self.domains is not None:
-      schema = domain.Schema(self.domains)
-    else:
-      raise ValueError(
-          'No schema provided. Pass schema to configure() or set domains at'
-          ' construction time.'
-      )
 
     per_col_deltas = self._compute_per_col_deltas(schema, delta)
 

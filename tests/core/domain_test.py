@@ -18,7 +18,6 @@ from typing import Any
 from absl.testing import absltest
 from absl.testing import parameterized
 import dpsynth
-from dpsynth.core import domain
 import numpy as np
 
 
@@ -65,8 +64,8 @@ class TestDomain(parameterized.TestCase):
     }
 
     temp_file = self.create_tempfile('temp.yaml', mode='w+')
-    domain.to_yaml_file(original_domain, temp_file.full_path)
-    loaded_domain = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original_domain, temp_file.full_path)
+    loaded_domain = dpsynth.from_yaml(temp_file.full_path)
     self.assertEqual(loaded_domain, original_domain)
 
   def test_interval_handling_yaml_roundtrip(self):
@@ -76,8 +75,8 @@ class TestDomain(parameterized.TestCase):
         ),
     }
     temp_file = self.create_tempfile('temp.yaml', mode='w+')
-    domain.to_yaml_file(original_domain, temp_file.full_path)
-    loaded_domain = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original_domain, temp_file.full_path)
+    loaded_domain = dpsynth.from_yaml(temp_file.full_path)
     self.assertEqual(loaded_domain, original_domain)
 
   def test_invalid_interval_handling(self):
@@ -102,8 +101,8 @@ class TestDomain(parameterized.TestCase):
         ),
     }
     temp_file = self.create_tempfile('bin_edges.yaml', mode='w+')
-    domain.to_yaml_file(original, temp_file.full_path)
-    loaded = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original, temp_file.full_path)
+    loaded = dpsynth.from_yaml(temp_file.full_path)
     self.assertEqual(loaded, original)
 
   @parameterized.named_parameters(
@@ -165,8 +164,8 @@ class TestDomain(parameterized.TestCase):
         ),
     }
     temp_file = self.create_tempfile('temp.yaml', mode='w+')
-    domain.to_yaml_file(original, temp_file.full_path)
-    loaded = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original, temp_file.full_path)
+    loaded = dpsynth.from_yaml(temp_file.full_path)
     num_attr = loaded['num']
     assert isinstance(num_attr, dpsynth.NumericalAttribute)
     self.assertEqual(num_attr.sentinel, -1)
@@ -233,18 +232,9 @@ class TestDomain(parameterized.TestCase):
         ),
     }
     temp_file = self.create_tempfile('temp.yaml', mode='w+')
-    domain.to_yaml_file(original_domain, temp_file.full_path)
-    loaded_domain = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original_domain, temp_file.full_path)
+    loaded_domain = dpsynth.from_yaml(temp_file.full_path)
     self.assertEqual(loaded_domain, original_domain)
-
-  def test_freeform_text_yaml_backward_compatibility(self):
-    """A YAML file written with fewer fields can still be loaded."""
-    yaml_content = 'text:\n  max_tokens: 64\n'
-    temp_file = self.create_tempfile('compat.yaml', content=yaml_content)
-    loaded = domain.from_yaml_file(temp_file.full_path)
-    self.assertEqual(
-        loaded['text'], dpsynth.FreeFormTextAttribute(max_tokens=64)
-    )
 
   def test_open_set_yaml_roundtrip(self):
     original_domain = {
@@ -253,17 +243,9 @@ class TestDomain(parameterized.TestCase):
         ),
     }
     temp_file = self.create_tempfile('open_cat.yaml', mode='w+')
-    domain.to_yaml_file(original_domain, temp_file.full_path)
-    loaded_domain = domain.from_yaml_file(temp_file.full_path)
+    dpsynth.to_yaml(original_domain, temp_file.full_path)
+    loaded_domain = dpsynth.from_yaml(temp_file.full_path)
     self.assertEqual(loaded_domain, original_domain)
-
-  def test_yaml_deprecation_warning(self):
-    attrs = {'a': dpsynth.CategoricalAttribute(possible_values=['x'])}
-    temp_file = self.create_tempfile('dep.yaml', mode='w+')
-    with self.assertWarns(DeprecationWarning):
-      domain.to_yaml_file(attrs, temp_file.full_path)
-    with self.assertWarns(DeprecationWarning):
-      _ = domain.from_yaml_file(temp_file.full_path)
 
 
 class SchemaTest(absltest.TestCase):

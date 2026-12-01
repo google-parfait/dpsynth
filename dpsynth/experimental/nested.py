@@ -272,12 +272,12 @@ class NestedTabularConfig(api.MechanismConfig):
         possible_values=schema.type_vocabulary
     )
     shared_config = _tabular.TabularConfig(
-        domains=shared_domains,
         discrete_mechanism=self.shared_mechanism,
         init_budget_fraction=self.init_budget_fraction,
         compress_columns=self.compress_columns,
     )
     shared_synth = shared_config.configure(
+        shared_domains,
         budget=rho_shared,
         delta=delta_shared,
     )
@@ -287,12 +287,12 @@ class NestedTabularConfig(api.MechanismConfig):
       if not type_schema.attributes:
         continue
       config = _tabular.TabularConfig(
-          domains=type_schema.attributes,
           discrete_mechanism=self.detail_mechanism,
           init_budget_fraction=self.init_budget_fraction,
           compress_columns=self.compress_columns,
       )
       detail_synths[type_name] = config.configure(
+          type_schema.attributes,
           budget=rho_detail,
           delta=delta_detail,
       )

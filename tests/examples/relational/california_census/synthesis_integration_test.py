@@ -124,8 +124,8 @@ class CaliforniaCensusSynthesisIntegrationTest(parameterized.TestCase):
         exploration_strategy='empty_token',
         numerical_bins=2,
     )
-    calibrated_mechanism = config.calibrate(
-        self.table_domains, epsilon=3.2, delta=1e-6
+    calibrated_mechanism = dpsynth.calibrate(
+        config, self.table_domains, epsilon=3.2, delta=1e-6
     )
 
     # Synthesize

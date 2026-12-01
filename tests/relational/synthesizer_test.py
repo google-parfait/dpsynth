@@ -351,7 +351,7 @@ class SynthesizerTest(absltest.TestCase):
         foreign_keys=foreign_keys,
     )
     # Calibrate solves for optimal zcdp_rho using PLD / RDP accountant.
-    mech = config.calibrate(domains, epsilon=1.0, delta=1e-5)
+    mech = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertIsInstance(mech, synthesizer.MultiTableMechanism)
     self.assertGreater(mech.total_count_sigma, 0.0)
     self.assertLen(mech.calibrated_discrete_mechanisms, 1)

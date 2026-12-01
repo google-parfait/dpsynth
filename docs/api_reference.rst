@@ -36,8 +36,8 @@ Domain Specification (``dpsynth``)
 
 The ``domain`` module provides dataclasses for describing the schema of a
 tabular dataset.  Each column is represented by one of the attribute types
-below.  Pass a mapping of column names to attribute objects as the ``domains``
-argument to :class:`~dpsynth.TabularConfig`.
+below.  Pass a mapping of column names to attribute objects as the ``schema``
+argument to :func:`~dpsynth.calibrate`.
 
 .. autosummary::
    :toctree: _autosummary

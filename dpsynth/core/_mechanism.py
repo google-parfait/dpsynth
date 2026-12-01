@@ -31,20 +31,18 @@ Example usage::
 from __future__ import annotations
 
 import abc
-from collections.abc import Callable
 from typing import Any
-import warnings
 
 import dp_accounting
-from dpsynth.core import _calibration
 
 
 class CalibratedMechanism(abc.ABC):
   """A privacy-calibrated, runnable differentially private mechanism.
 
-  Produced by ``MechanismConfig.configure()`` / ``.calibrate()``: its natural
-  privacy parameter (e.g. Gaussian sigma) is populated and it is ready to run.
-  It exposes the exact ``DpEvent`` characterizing its privacy cost and is
+  Produced by ``MechanismConfig.configure()`` or ``dpsynth.calibrate()``: its
+  natural privacy parameter (e.g. Gaussian sigma) is populated and it is ready
+  to
+  run. It exposes the exact ``DpEvent`` characterizing its privacy cost and is
   directly callable on data.
 
   Subclasses must implement:
@@ -170,35 +168,3 @@ class MechanismConfig(abc.ABC):
     Returns:
       A calibrated, runnable mechanism.
     """
-
-  def calibrate(
-      self,
-      domain=None,
-      /,
-      *,
-      epsilon: float,
-      delta: float,
-      delta_split: float = 0.5,
-      poisson_sampling_prob: float = 1.0,
-      group_size: int = 1,
-      accountant_fn: (
-          Callable[[], dp_accounting.PrivacyAccountant] | None
-      ) = None,
-  ) -> CalibratedMechanism:
-    """Deprecated. Use ``dpsynth.calibrate`` instead."""
-    warnings.warn(
-        'MechanismConfig.calibrate is deprecated. Use dpsynth.calibrate'
-        ' instead.',
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return _calibration.calibrate(
-        self,
-        domain,
-        epsilon=epsilon,
-        delta=delta,
-        delta_split=delta_split,
-        poisson_sampling_prob=poisson_sampling_prob,
-        group_size=group_size,
-        accountant_fn=accountant_fn,
-    )
