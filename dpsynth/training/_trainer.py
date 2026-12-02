@@ -49,6 +49,7 @@ import jax
 from jax.experimental import multihost_utils
 from jax_privacy import auditing
 from jax_privacy import execution_plan
+from jax_privacy import optimizers as aug_optimizers
 from jax_privacy import training
 import numpy as np
 import optax
@@ -65,6 +66,17 @@ class TrainingResult:
 
   params: training.Params
   auditor: auditing.CanaryScoreAuditor | None = None
+
+
+def _l2_clip_norm(config: execution_plan.ExecutionPlanConfig) -> float | None:
+  """Returns the scalar clipping threshold of known configs, else ``None``."""
+  # ExecutionPlanConfig is a protocol that only guarantees make(), so read the
+  # threshold only from configs known to clip with a scalar l2_clip_norm.
+  if isinstance(config, execution_plan.BandMFConfig):
+    return config.l2_clip_norm
+  if isinstance(config, execution_plan.NonPrivateConfig):
+    return math.inf
+  return None
 
 
 def _setup_canaries(
@@ -191,7 +203,10 @@ class DPTrainer(api.CalibratedMechanism):
   init_params: training.Params
   loss_fn: training.LossFn
   mechanism_config: execution_plan.ExecutionPlanConfig
-  optimizer: optax.GradientTransformation
+  optimizer: (
+      optax.GradientTransformation
+      | aug_optimizers.AugmentedGradientTransformation
+  )
   performance_flags: execution_plan.PerformanceFlags | None = None
   log_every: int | None = None
   checkpoint_every: int = 100
@@ -215,7 +230,7 @@ class DPTrainer(api.CalibratedMechanism):
       rng: np.random.Generator,
       data: optax.ArrayTree | grain.MapDataset,
       *,
-      metrics_fn: callbacks.MetricsFn | None = None,
+      metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: optax.ArrayTree | None = None,
   ) -> TrainingResult:
     """Runs DP-SGD training on the given dataset.
@@ -227,8 +242,9 @@ class DPTrainer(api.CalibratedMechanism):
         or (2) a ``grain.MapDataset`` whose elements ``data[i]`` are single
         unbatched example PyTrees of shape ``(...)``. In both cases, ``loss_fn``
         always receives a batched PyTree with leading axis ``(B, ...)``.
-      metrics_fn: Optional ``(step, metrics) -> None`` callback invoked every
-        ``log_every`` steps with scalar summary metrics.
+      metrics_callback_fn: Optional ``(step, metrics) -> None`` callback invoked
+        every ``log_every`` steps with scalar summary metrics. Usually used to
+        write metrics to a persistent store.
       canaries: Optional batched ``ArrayTree`` of public canary candidates with
         a leading dimension of at least 2 examples (``N >= 2``) and the same
         per-example PyTree structure and leaf shapes as ``data``. Half are
@@ -270,13 +286,21 @@ class DPTrainer(api.CalibratedMechanism):
         loss_fn=self.loss_fn,
         optimizer=self.optimizer,
     )
-    callback = callbacks.DefaultCallbackFn(self.log_every, metrics_fn)
+    callback = callbacks.DefaultCallbackFn(
+        self.log_every,
+        metrics_callback_fn,
+        reduce_fn=functools.partial(
+            callbacks.summarize_aux,
+            l2_clip_norm=_l2_clip_norm(self.mechanism_config),
+        ),
+    )
     # auditing below.
     init_params = jax.tree.map(jax.numpy.copy, self.init_params)
     with _checkpoint.orbax_session(
         functools.partial(trainer.init, rng=rng),
         init_params,
         checkpoint_every=self.checkpoint_every,
+        # Additional callback, called on each step:
         callback=callback,
     ) as (initial_state, step_callback):
       state = trainer.fit(data, initial_state, callback=step_callback)

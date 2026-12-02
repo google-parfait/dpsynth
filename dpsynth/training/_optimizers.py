@@ -32,14 +32,15 @@ def denoised_adamw(
   In differentially private training, squaring raw single-step gradients for
   Adam's second moment rectifies zero-mean DP noise (both i.i.d. DP-SGD noise
   and negatively correlated BandMF noise) so that noise variance adds at every
-  step instead of canceling. Applying optax.ema before optax.scale_by_rms
-  cancels most of this zero-mean noise while it is still signed, allowing the
-  second moment to track signal curvature while keeping optimizer state at 2x
-  model parameters.
+  step instead of canceling. Applying ``optax.ema`` before
+  ``optax.scale_by_rms`` cancels most of this zero-mean noise while it is still
+  signed, allowing the second moment to track signal curvature while keeping
+  optimizer state at 2x model parameters.
 
   Note: Because the second moment is estimated from the EMA-smoothed gradient,
-  per-step updates are larger than optax.adamw in noise-dominated coordinates,
-  so tuned learning rates are typically lower than for optax.adamw.
+  per-step updates are larger than ``optax.adamw`` in noise-dominated
+  coordinates, so tuned learning rates are typically lower than for
+  ``optax.adamw``.
 
   Args:
     learning_rate: Scalar learning rate or schedule.
@@ -49,8 +50,8 @@ def denoised_adamw(
     weight_decay: Decoupled weight decay coefficient.
 
   Returns:
-    An optax.GradientTransformation chaining EMA denoising, bias-corrected RMS
-    scaling, decoupled weight decay, and learning-rate scaling.
+    An ``optax.GradientTransformation`` chaining EMA denoising, bias-corrected
+    RMS scaling, decoupled weight decay, and learning-rate scaling.
   """
   # Equivalent to optax.chain(optax.ema(b1), optax.adamw(..., b1=0.0)), using
   # scale_by_rms to spare scale_by_adam's unused b1=0 first-moment buffer.

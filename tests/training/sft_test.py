@@ -570,7 +570,7 @@ class DPFineTunerTest(parameterized.TestCase):
       result = mechanism(
           np.random.default_rng(0),
           examples,
-          metrics_fn=log_fn,
+          metrics_callback_fn=log_fn,
           target_prompts=target_prompts,
       )
 
@@ -588,6 +588,46 @@ class DPFineTunerTest(parameterized.TestCase):
     else:
       mock_sampler.assert_called_once_with(mock.ANY, max_seq_length=512)
       self.assertEqual(result.samples, [('q1', 'gen_q1'), ('q2', 'gen_q2')])
+
+  def test_dp_fine_tuner_with_scale_then_privatize(self):
+    tiny_model = _make_tiny_lora_model()
+    fake_example = {
+        'input_tokens': jnp.array([1, 2, 3, 4], dtype=jnp.int32),
+        'loss_mask': jnp.array([0, 1, 1, 1], dtype=jnp.int32),
+    }
+    config = execution_plan.BandMFConfig.default(
+        num_bands=1,
+        iterations=2,
+        expected_participations=2.0,
+        l2_clip_norm=1.0,
+        noise_multiplier=0.0,
+    )
+    mechanism = dp_sft.DPFineTuner(
+        model=functools.partial(
+            model.load_gemma_sequence_model, 'gemma4_e2b_it'
+        ),
+        mechanism_config=config,
+        optimizer=jax_privacy.optimizers.scale_then_privatize(
+            optax.adamw(1e-3)
+        ),
+        log_every=1,
+    )
+    logged = []
+    with (
+        mock.patch.object(model, 'load_gemma', return_value=tiny_model),
+        mock.patch.object(model, 'tokenize_example', return_value=fake_example),
+    ):
+      result = mechanism(
+          np.random.default_rng(0),
+          [('p1', 'r1'), ('p2', 'r2')],
+          metrics_callback_fn=lambda step, m: logged.append((step, m)),
+      )
+    self.assertIsInstance(result, dp_sft.FineTuneResult)
+    self.assertEqual([step for step, _ in logged], [1, 2])
+    for _, metrics in logged:
+      self.assertIn('fraction_clipped', metrics)
+      self.assertGreaterEqual(metrics['fraction_clipped'], 0.0)
+      self.assertLessEqual(metrics['fraction_clipped'], 1.0)
 
   @parameterized.parameters(False, True)
   def test_canaries_auditing(self, use_map_dataset):

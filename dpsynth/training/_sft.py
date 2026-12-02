@@ -192,7 +192,10 @@ class DPFineTuner(api.CalibratedMechanism):
 
   model: SequenceModel | SequenceModelLoader
   mechanism_config: execution_plan.ExecutionPlanConfig
-  optimizer: optax.GradientTransformation
+  optimizer: (
+      optax.GradientTransformation
+      | jax_privacy.optimizers.AugmentedGradientTransformation
+  )
   max_seq_length: int = 512
   loss_normalization: _sequence_model.LossNormalization = 'per_example_tokens'
   microbatch_size: int | None = None
@@ -218,7 +221,7 @@ class DPFineTuner(api.CalibratedMechanism):
       rng: np.random.Generator,
       data: Sequence[tuple[str, str]] | grain.MapDataset,
       *,
-      metrics_fn: callbacks.MetricsFn | None = None,
+      metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: Sequence[tuple[str, str]] | None = None,
       target_prompts: Sequence[str] | None = None,
   ) -> FineTuneResult:
@@ -240,8 +243,9 @@ class DPFineTuner(api.CalibratedMechanism):
         pairs. Only ``response`` tokens contribute to the training loss; for
         unconditional text generation, pair each document with a constant
         instruction prompt (e.g., ``("Write a research abstract.", doc)``).
-      metrics_fn: Optional ``(step, metrics) -> None`` callback invoked every
-        ``log_every`` steps with scalar summary metrics.
+      metrics_callback_fn: Optional ``(step, metrics) -> None`` callback invoked
+        every ``log_every`` steps with scalar summary metrics. Usually used to
+        write metrics to a persistent store.
       canaries: Optional public ``(prompt, response)`` pairs for DP auditing.
       target_prompts: Optional prompts to sample from for output spot-checking.
 
@@ -295,7 +299,12 @@ class DPFineTuner(api.CalibratedMechanism):
         canary_repeats=self.canary_repeats,
     )
     del trainable_params
-    state = trainer(rng, dataset, metrics_fn=metrics_fn, canaries=canary_data)
+    state = trainer(
+        rng,
+        dataset,
+        metrics_callback_fn=metrics_callback_fn,
+        canaries=canary_data,
+    )
 
     trained_model = dataclasses.replace(seq_model, params=state.params)
 
