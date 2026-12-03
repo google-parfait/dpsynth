@@ -126,6 +126,7 @@ scalable_pipeline_api
 :caption: Developer Documentation
 :hidden:
 
+architecture
 mechanism_api
 accounting_philosophy
 contributors_guide
