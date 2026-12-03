@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import doctest
 import functools
+import math
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -54,11 +55,23 @@ class ReportingTest(parameterized.TestCase):
     self.assertIsNotNone(self.report.trade_off_curve)
     assert self.report.trade_off_curve is not None
     self.assertIsInstance(self.report.trade_off_curve, reporting.TradeOffCurve)
-    self.assertIsNone(self.report.trade_off_curve.auroc)
+    self.assertIsNotNone(self.report.trade_off_curve.auroc)
+    assert self.report.trade_off_curve.auroc is not None
+    expected_auroc = 0.5 * (1.0 + math.erf(0.5 / 2.0))
+    self.assertGreaterEqual(self.report.trade_off_curve.auroc, expected_auroc)
+    self.assertAlmostEqual(
+        self.report.trade_off_curve.auroc, expected_auroc, delta=1e-3
+    )
     self.assertLen(
         self.report.trade_off_curve.points,
         len(reporting.DEFAULT_TARGET_FPRS),
     )
+    self.assertIsNotNone(self.report.delta_epsilons)
+    assert self.report.delta_epsilons is not None
+    self.assertLen(
+        self.report.delta_epsilons, len(reporting.DEFAULT_TARGET_EPSILONS)
+    )
+    self.assertIsNone(self.report.rdp_profile)
     self.assertIsNone(self.report.notes)
 
   @parameterized.parameters(
@@ -246,6 +259,117 @@ class ReportingTest(parameterized.TestCase):
           target_deltas=1e-5,
           group_size=group_size,
       )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='noop',
+          event=dp_accounting.NoOpDpEvent(),
+          target_deltas=1e-5,
+          expected_auroc=0.5,
+          tol=1e-6,
+      ),
+      dict(
+          testcase_name='non_private',
+          event=dp_accounting.NonPrivateDpEvent(),
+          target_deltas=1e-5,
+          expected_auroc=1.0,
+          tol=1e-6,
+      ),
+      dict(
+          testcase_name='epsilon_delta',
+          event=dp_accounting.dp_event.EpsilonDeltaDpEvent(
+              epsilon=0.0, delta=0.2
+          ),
+          target_deltas=0.5,
+          expected_auroc=1.0 - (1.0 - 0.2) ** 2 / 2.0,
+          tol=1e-3,
+      ),
+  )
+  def test_from_dp_event_auroc_matches_analytical_bound(
+      self, event, target_deltas, expected_auroc, tol
+  ):
+    report = reporting.PrivacyReport.from_dp_event(
+        event,
+        target_deltas=target_deltas,
+        value_discretization_interval=0.1,
+    )
+    assert report.trade_off_curve is not None
+    assert report.trade_off_curve.auroc is not None
+    self.assertGreaterEqual(report.trade_off_curve.auroc, expected_auroc - 1e-6)
+    self.assertAlmostEqual(
+        report.trade_off_curve.auroc, expected_auroc, delta=tol
+    )
+
+  def test_from_dp_event_delta_epsilons_decrease_with_epsilon(self):
+    report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        target_epsilons=[0.5, 1.0, 2.0],
+        value_discretization_interval=0.1,
+    )
+    assert report.delta_epsilons is not None
+    self.assertEqual([e for _, e in report.delta_epsilons], [0.5, 1.0, 2.0])
+    deltas = [d for d, _ in report.delta_epsilons]
+    self.assertGreater(deltas[0], deltas[1])
+    self.assertGreater(deltas[1], deltas[2])
+    self.assertGreater(deltas[2], 0.0)
+
+  def test_from_dp_event_target_epsilons_none_omits_delta_epsilons(self):
+    report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        target_epsilons=None,
+        value_discretization_interval=0.1,
+    )
+    self.assertIsNone(report.delta_epsilons)
+
+  def test_from_dp_event_rdp_profile_matches_gaussian_rdp(self):
+    orders = [2.0, 4.0, 8.0]
+    report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        orders=orders,
+        include_rdp_profile=True,
+        value_discretization_interval=0.1,
+    )
+    assert report.rdp_profile is not None
+    self.assertEqual([o for o, _ in report.rdp_profile], orders)
+    for order, rdp_val in report.rdp_profile:
+      self.assertAlmostEqual(rdp_val, order / (2.0 * 2.0**2), delta=1e-6)
+
+  def test_from_dp_event_skips_rdp_profile_with_warning_on_nonzero_delta(self):
+    approx_event = dp_accounting.ComposedDpEvent([
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        dp_accounting.dp_event.EpsilonDeltaDpEvent(epsilon=0.0, delta=1e-5),
+    ])
+    with self.assertLogs(level='WARNING') as logs:
+      report = reporting.PrivacyReport.from_dp_event(
+          approx_event,
+          target_deltas=1e-4,
+          include_rdp_profile=True,
+          value_discretization_interval=0.1,
+      )
+    self.assertIsNone(report.rdp_profile)
+    self.assertTrue(any('rdp_profile' in msg for msg in logs.output))
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='with_rdp_profile',
+          kwargs=dict(orders=[2.0, 4.0], include_rdp_profile=True),
+      ),
+      dict(
+          testcase_name='without_delta_epsilons',
+          kwargs=dict(target_epsilons=None),
+      ),
+  )
+  def test_serialize_yaml_roundtrip_optional_profiles(self, kwargs):
+    report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        value_discretization_interval=0.1,
+        **kwargs,
+    )
+    self.assertEqual(dpsynth.from_yaml(dpsynth.to_yaml(report)), report)
 
   def test_public_reexport(self):
     self.assertIs(dpsynth.PrivacyReport, reporting.PrivacyReport)
