@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import doctest
 import functools
+import math
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -54,7 +55,13 @@ class ReportingTest(parameterized.TestCase):
     self.assertIsNotNone(self.report.trade_off_curve)
     assert self.report.trade_off_curve is not None
     self.assertIsInstance(self.report.trade_off_curve, reporting.TradeOffCurve)
-    self.assertIsNone(self.report.trade_off_curve.auroc)
+    self.assertIsNotNone(self.report.trade_off_curve.auroc)
+    assert self.report.trade_off_curve.auroc is not None
+    expected_auroc = 0.5 * (1.0 + math.erf(0.5 / 2.0))
+    self.assertGreaterEqual(self.report.trade_off_curve.auroc, expected_auroc)
+    self.assertAlmostEqual(
+        self.report.trade_off_curve.auroc, expected_auroc, delta=1e-3
+    )
     self.assertLen(
         self.report.trade_off_curve.points,
         len(reporting.DEFAULT_TARGET_FPRS),
@@ -246,6 +253,46 @@ class ReportingTest(parameterized.TestCase):
           target_deltas=1e-5,
           group_size=group_size,
       )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='noop',
+          event=dp_accounting.NoOpDpEvent(),
+          target_deltas=1e-5,
+          expected_auroc=0.5,
+          tol=1e-6,
+      ),
+      dict(
+          testcase_name='non_private',
+          event=dp_accounting.NonPrivateDpEvent(),
+          target_deltas=1e-5,
+          expected_auroc=1.0,
+          tol=1e-6,
+      ),
+      dict(
+          testcase_name='epsilon_delta',
+          event=dp_accounting.dp_event.EpsilonDeltaDpEvent(
+              epsilon=0.0, delta=0.2
+          ),
+          target_deltas=0.5,
+          expected_auroc=1.0 - (1.0 - 0.2) ** 2 / 2.0,
+          tol=1e-3,
+      ),
+  )
+  def test_from_dp_event_auroc_matches_analytical_bound(
+      self, event, target_deltas, expected_auroc, tol
+  ):
+    report = reporting.PrivacyReport.from_dp_event(
+        event,
+        target_deltas=target_deltas,
+        value_discretization_interval=0.1,
+    )
+    assert report.trade_off_curve is not None
+    assert report.trade_off_curve.auroc is not None
+    self.assertGreaterEqual(report.trade_off_curve.auroc, expected_auroc - 1e-6)
+    self.assertAlmostEqual(
+        report.trade_off_curve.auroc, expected_auroc, delta=tol
+    )
 
   def test_public_reexport(self):
     self.assertIs(dpsynth.PrivacyReport, reporting.PrivacyReport)
