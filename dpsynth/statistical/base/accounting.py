@@ -26,7 +26,9 @@ using the dp_accounting library.
 """
 
 import math
+from typing import Literal
 
+import scipy.optimize
 import scipy.special
 import scipy.stats
 
@@ -94,20 +96,15 @@ def zcdp_gaussian_sigma(rho: float) -> float:
   return math.sqrt(0.5 / rho)
 
 
-def zcdp_exponential_nu(rho: float) -> float:
-  """Maximum nu such that the exponential mechanism satisfies rho-zCDP."""
-  # rho = 1/8 * nu^2
-  return math.sqrt(8 * rho)
-
-
 def zcdp_bounded_range_optimal_rho(nu: float) -> float:
   """Return the tight zCDP parameter rho of a bounded range mechanism.
 
   A mechanism with bounded range parameter nu (e.g. the exponential mechanism
   with parameter nu) satisfies rho-zCDP for
   rho = nu / (exp(nu) - 1) + log((exp(nu) - 1) / nu) - 1.
-  This improves on the generic bound rho = nu^2 / 8 used by
-  `zcdp_exponential_nu`. See https://arxiv.org/abs/2510.25746.
+  This improves on the generic bound rho = nu^2 / 8 from Cesar & Rogers (2021)
+  (https://arxiv.org/abs/2004.07223). See Harrison & Manurangsi (2026)
+  (https://arxiv.org/abs/2510.25746).
 
   Args:
     nu: The bounded range parameter of the mechanism.
@@ -115,8 +112,49 @@ def zcdp_bounded_range_optimal_rho(nu: float) -> float:
   assert nu >= 0
   if nu == 0:
     return 0.0
+  if nu > 700:
+    return nu - math.log(nu) - 1.0
   expm1_nu = math.expm1(nu)
   return nu / expm1_nu + math.log(expm1_nu / nu) - 1.0
+
+
+def zcdp_bounded_range_nu(
+    rho: float,
+    bound: Literal["hm26", "cr21"] = "hm26",
+) -> float:
+  """Return the largest bounded range parameter nu that satisfies rho-zCDP.
+
+  Applies to any bounded range mechanism, including the exponential mechanism.
+
+  Args:
+    rho: The zCDP privacy budget.
+    bound: Which zCDP bound for bounded range mechanisms to invert:
+      - 'hm26' (default): tight bound from Harrison & Manurangsi (2026)
+        (https://arxiv.org/abs/2510.25746), inverted via root-finding.
+      - 'cr21': classical bound rho = nu^2 / 8 from Cesar & Rogers (2021)
+        (https://arxiv.org/abs/2004.07223).
+  """
+  assert rho >= 0
+  if rho == 0:
+    return 0.0
+  cr21_nu = math.sqrt(8 * rho)
+  if bound == "cr21":
+    return cr21_nu
+  if bound == "hm26":
+    # Fall back to cr21 for tiny rho to avoid float64 cancellation in
+    # zcdp_bounded_range_optimal_rho; the two bounds agree to >9 digits here.
+    if rho < 1e-6:
+      return cr21_nu
+    lo = cr21_nu if zcdp_bounded_range_optimal_rho(cr21_nu) <= rho else 0.0
+    hi = max(cr21_nu, 1.0)
+    while zcdp_bounded_range_optimal_rho(hi) < rho:
+      hi *= 2.0
+    return float(
+        scipy.optimize.brentq(
+            lambda nu: zcdp_bounded_range_optimal_rho(nu) - rho, lo, hi
+        )
+    )
+  raise ValueError(f"Unsupported zCDP bound: {bound}")
 
 
 def gdp_gaussian_sigma(budget: float) -> float:
@@ -141,39 +179,16 @@ def gdp_budget_bounded_range(nu: float) -> float:
 def gdp_bounded_range_nu(budget: float) -> float:
   """Return the largest bounded range parameter nu that satisfies sqrt(budget)-GDP.
 
+  Applies to any bounded range mechanism, including the exponential mechanism.
   This is the inverse of `gdp_budget_bounded_range`, given by nu = 2 * L(mu)
   with L(t) = log(Phi(t / 2) / Phi(-t / 2)).
 
   Args:
-    musq: The GDP budget mu^2 of the mechanism.
+    budget: The GDP budget mu^2 of the mechanism.
   """
   assert budget >= 0
   mu = math.sqrt(budget)
   return 2.0 * (scipy.special.log_ndtr(mu / 2.0) - scipy.special.log_ndtr(-mu / 2.0))
-
-
-def gdp_exponential_nu(budget: float) -> float:
-  """Return the exponential mechanism nu that satisfies sqrt(budget)-GDP."""
-  return gdp_bounded_range_nu(budget)
-
-
-def gdp_delta(mu: float, eps: float) -> float:
-  """Return the minimum delta such that mu-GDP implies (epsilon, delta)-DP.
-
-  See Dong, Roth, and Su, "Gaussian Differential Privacy"
-  (https://arxiv.org/abs/1905.02383).
-
-  Args:
-    mu: The GDP parameter.
-    eps: The epsilon of the target (epsilon, delta)-DP guarantee.
-  """
-  assert mu >= 0
-  assert eps >= 0
-  if mu == 0:
-    return 0.0
-  return scipy.stats.norm.cdf(-eps / mu + mu / 2) - math.exp(eps) * (
-      scipy.stats.norm.cdf(-eps / mu - mu / 2)
-  )
 
 
 def zcdp_to_gdp(rho: float) -> float:

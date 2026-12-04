@@ -95,10 +95,13 @@ def _round_parameters(
   select_budget = select_budget_fraction * round_budget
   measure_budget = (1.0 - select_budget_fraction) * round_budget
   if budget_type == 'gdp':
-    nu = accounting.gdp_exponential_nu(select_budget)
+    nu = accounting.gdp_bounded_range_nu(select_budget)
     sigma = accounting.gdp_gaussian_sigma(measure_budget)
   elif budget_type == 'zcdp':
-    nu = accounting.zcdp_exponential_nu(select_budget)
+    nu = accounting.zcdp_bounded_range_nu(select_budget, bound='hm26')
+    sigma = accounting.zcdp_gaussian_sigma(measure_budget)
+  elif budget_type == 'zcdp_simplified':
+    nu = accounting.zcdp_bounded_range_nu(select_budget, bound='cr21')
     sigma = accounting.zcdp_gaussian_sigma(measure_budget)
   else:
     raise ValueError(f'Unsupported budget_type: {budget_type}')
@@ -145,7 +148,9 @@ class AIMConfig(api.MechanismConfig):
       selecting two-way marginal queries.
     pgm_iters: Number of iterations for Private-PGM.
     marginal_oracle: Marginal oracle for marginal estimation.
-    budget_type: The privacy accounting framework: 'zcdp' or 'gdp'.
+    budget_type: The privacy accounting framework: 'gdp' (default), 'zcdp'
+      (using the tight Harrison & Manurangsi 2026 bounded range bound), or
+      'zcdp_simplified' (using the classical Cesar & Rogers 2021 bound).
   """
 
   workload: Mapping[mbi.Clique, float] | Iterable[mbi.Clique] | None = None
@@ -157,7 +162,7 @@ class AIMConfig(api.MechanismConfig):
   select_budget_fraction: float = 0.1
   pgm_iters: int = 1000
   marginal_oracle: mbi.MarginalOracle | None = None
-  budget_type: str = 'zcdp'
+  budget_type: str = 'gdp'
 
   def supporting_cliques(self, domain: mbi.Domain) -> list[mbi.Clique]:
     """Returns the workload cliques filtered by max_marginal_size."""
@@ -182,7 +187,7 @@ class AIM(api.CalibratedMechanism):
 
   config: AIMConfig
   privacy_budget: float
-  budget_type: str = 'zcdp'
+  budget_type: str = 'gdp'
 
   @property
   def dp_event(self) -> dp_accounting.DpEvent:
@@ -191,7 +196,7 @@ class AIM(api.CalibratedMechanism):
       return dp_accounting.GaussianDpEvent(
           accounting.gdp_gaussian_sigma(self.privacy_budget)
       )
-    elif self.budget_type == 'zcdp':
+    elif self.budget_type in ('zcdp', 'zcdp_simplified'):
       return dp_accounting.ZCDpEvent(self.privacy_budget)
     raise ValueError(f'Unsupported budget_type: {self.budget_type}')
 

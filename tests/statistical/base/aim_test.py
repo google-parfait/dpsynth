@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from absl.testing import absltest
+from absl.testing import parameterized
 import dp_accounting
 import dpsynth
 from dpsynth.statistical.base import aim
@@ -56,16 +57,25 @@ def _correlated_workload_mechanism_baseline_errors(
   return mechanism_error, baseline_error
 
 
-class AIMTest(absltest.TestCase):
+class AIMTest(parameterized.TestCase):
 
-  def test_fits_one_way_marginals_with_aim(self):
+  @parameterized.parameters("gdp", "zcdp", "zcdp_simplified")
+  def test_fits_one_way_marginals_with_aim(self, budget_type):
     data = mbi.Dataset.synthetic(mbi.Domain(("a", "b", "c"), (3, 4, 5)), N=1000)
     workload = [("a",), ("b",), ("c",)]
-    config = dpsynth.AIMConfig(workload=workload, max_rounds=4, pgm_iters=500)
+    config = dpsynth.AIMConfig(
+        workload=workload,
+        max_rounds=4,
+        pgm_iters=500,
+        budget_type=budget_type,
+    )
 
     calibrated = config.configure(budget=10000)
-    result = calibrated(np.random.default_rng(0), data)
+    self.assertEqual(calibrated.budget_type, budget_type)
+    expected_budget = 20000 if budget_type == "gdp" else 10000
+    self.assertEqual(calibrated.privacy_budget, expected_budget)
 
+    result = calibrated(np.random.default_rng(0), data)
     self.assertIsInstance(result, common.DiscreteMechanismResult)
     self.assertNotEmpty(result.measurements)
     for col in data.domain:
@@ -76,46 +86,39 @@ class AIMTest(absltest.TestCase):
   def test_default_configuration_values(self):
     config = dpsynth.AIMConfig()
     self.assertEqual(config.pgm_iters, 1000)
-    self.assertEqual(config.budget_type, "zcdp")
+    self.assertEqual(config.budget_type, "gdp")
 
-  def test_fits_one_way_marginals_with_aim_native_gdp(self):
-    data = mbi.Dataset.synthetic(mbi.Domain(["a", "b", "c"], [3, 4, 5]), N=1000)
-    workload = [("a",), ("b",), ("c",)]
-    config = aim.AIMConfig(
-        workload=workload, max_rounds=4, pgm_iters=500, budget_type="gdp"
+  def test_round_parameters_zcdp_bounds(self):
+    nu_hm26, sigma_hm26 = aim._round_parameters(
+        round_budget=1.0,
+        budget_type="zcdp",
+        select_budget_fraction=0.1,
     )
-
-    calibrated = config.configure(budget=10000)
-    self.assertEqual(calibrated.budget_type, "gdp")
-    self.assertEqual(calibrated.privacy_budget, 20000)
-    self.assertIsInstance(calibrated.dp_event, dp_accounting.GaussianDpEvent)
-
-    result = calibrated(np.random.default_rng(0), data)
-    self.assertIsInstance(result, common.DiscreteMechanismResult)
-    self.assertNotEmpty(result.measurements)
-    for col in data.domain:
-      expected = data.project([col]).datavector()
-      actual = result.model.project([col]).datavector()
-      np.testing.assert_allclose(actual, expected, atol=1)
-
-  def test_dp_event_types(self):
-    config_zcdp = aim.AIMConfig(budget_type="zcdp")
-    calibrated_zcdp = config_zcdp.configure(budget=1.0)
-    self.assertIsInstance(calibrated_zcdp.dp_event, dp_accounting.ZCDpEvent)
-
-    config_gdp = aim.AIMConfig(budget_type="gdp")
-    calibrated_gdp = config_gdp.configure(budget=1.0)
-    self.assertIsInstance(
-        calibrated_gdp.dp_event, dp_accounting.GaussianDpEvent
+    nu_cr21, sigma_cr21 = aim._round_parameters(
+        round_budget=1.0,
+        budget_type="zcdp_simplified",
+        select_budget_fraction=0.1,
     )
+    self.assertGreater(nu_hm26, nu_cr21)
+    self.assertEqual(sigma_hm26, sigma_cr21)
+
+  @parameterized.parameters(
+      ("gdp", dp_accounting.GaussianDpEvent),
+      ("zcdp", dp_accounting.ZCDpEvent),
+      ("zcdp_simplified", dp_accounting.ZCDpEvent),
+  )
+  def test_dp_event_types(self, budget_type, expected_event_type):
+    calibrated = dpsynth.AIMConfig(budget_type=budget_type).configure(
+        budget=1.0
+    )
+    self.assertIsInstance(calibrated.dp_event, expected_event_type)
 
   def test_calibrate_with_gdp_budget_type(self):
-    domain = mbi.Domain(["a", "b", "c"], [3, 4, 5])
     workload = [("a",), ("b",), ("c",)]
-    config = aim.AIMConfig(
+    config = dpsynth.AIMConfig(
         workload=workload, max_rounds=4, pgm_iters=500, budget_type="gdp"
     )
-    calibrated = config.calibrate(domain, epsilon=1.0, delta=1e-5)
+    calibrated = dpsynth.calibrate(config, epsilon=1.0, delta=1e-5)
     self.assertEqual(calibrated.budget_type, "gdp")
     self.assertGreater(calibrated.privacy_budget, 0)
     self.assertIsInstance(calibrated.dp_event, dp_accounting.GaussianDpEvent)
