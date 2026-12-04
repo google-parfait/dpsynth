@@ -14,37 +14,69 @@
 
 """Public API for DPSynth."""
 
-# pylint: disable=g-importing-member
-__version__ = '0.4.0'
-from absl import logging
-from dpsynth import api
-from dpsynth import constraints
-from dpsynth import discrete_mechanisms
-from dpsynth import domain
-from dpsynth import local_mode
+# pylint: disable=g-importing-member,g-bad-import-order,g-import-not-at-top
+__version__ = '0.5.0'
+
+# Subpackages and legacy module aliases.
+from dpsynth import core
 from dpsynth import relational
-from dpsynth import reporting
-from dpsynth import serialize
-from dpsynth._calibration import calibrate
-from dpsynth._calibration import with_group_size
-from dpsynth._checkpoint import checkpoint
-from dpsynth.data_generation_v3 import TabularConfig
-from dpsynth.data_generation_v3 import TabularMechanism
-from dpsynth.data_generation_v3 import TabularSynthesizer
-from dpsynth.discrete_mechanisms.discrete import DiscreteConfig
-from dpsynth.discrete_mechanisms.discrete import DiscreteMechanism
-from dpsynth.domain import CategoricalAttribute
-from dpsynth.domain import FreeFormTextAttribute
-from dpsynth.domain import NumericalAttribute
-from dpsynth.domain import OpenSetCategoricalAttribute
-from dpsynth.domain import Schema
-from dpsynth.reporting import PrivacyReport
-from dpsynth.serialize import from_yaml
-from dpsynth.serialize import to_yaml
-import mbi
+
+domain = core.domain
+
+# Domain and schema specification.
+AttributeType = core.AttributeType
+CategoricalAttribute = core.CategoricalAttribute
+Constraint = core.Constraint
+FreeFormTextAttribute = core.FreeFormTextAttribute
+NumericalAttribute = core.NumericalAttribute
+OpenSetCategoricalAttribute = core.OpenSetCategoricalAttribute
+Schema = core.Schema
+
+# Core mechanism lifecycle and utilities.
+CalibratedMechanism = core.CalibratedMechanism
+MechanismConfig = core.MechanismConfig
+calibrate = core.calibrate
+checkpoint = core.checkpoint
+from_yaml = core.from_yaml
+to_yaml = core.to_yaml
+with_group_size = core.with_group_size
+
+# Privacy and auditing reports.
+AuditReport = core.AuditReport
+PrivacyReport = core.PrivacyReport
+TradeOffCurve = core.TradeOffCurve
+
+# Base discrete mechanisms.
+from dpsynth.statistical.base.aim import AIMConfig
+from dpsynth.statistical.base.direct import DirectConfig
+from dpsynth.statistical.base.independent import IndependentConfig
+from dpsynth.statistical.base.mst import MSTConfig
+from dpsynth.statistical.base.swift import SWIFTConfig
+from dpsynth.statistical.discrete import DiscreteConfig
+from dpsynth.statistical.discrete import DiscreteMechanism
+
+# Single-table tabular synthesis.
+from dpsynth.statistical._tabular import DataGenerationResult
+from dpsynth.statistical._tabular import TabularCodec
+from dpsynth.statistical._tabular import TabularConfig
+from dpsynth.statistical._tabular import TabularMechanism
+from dpsynth.statistical.postprocessing import generate_synthetic_data_from_marginals
+
+# Multi-table relational synthesis.
+ForeignKeyRelation = relational.ForeignKeyRelation
+MultiDataGenerationResult = relational.MultiDataGenerationResult
+MultiTableConfig = relational.MultiTableConfig
+MultiTableMechanism = relational.MultiTableMechanism
+
+# Subpackages with optional heavyweight dependencies (such as dpsynth.pipeline,
+# dpsynth.training, and dpsynth.adapters) are intentionally not imported here
+# so they are loaded lazily only when explicitly imported by the caller.
 
 # Route MBI callback logs (which use print-style formatting) to
 # absl.logging.info.
+from absl import logging
+import mbi
+
 if hasattr(mbi, 'callbacks') and hasattr(mbi.callbacks, 'set_log_fn'):
   mbi.callbacks.set_log_fn(
       lambda *args, sep=' ', **kwargs: logging.info(
@@ -52,34 +84,39 @@ if hasattr(mbi, 'callbacks') and hasattr(mbi.callbacks, 'set_log_fn'):
       )
   )
 
-ForeignKeyRelation = relational.ForeignKeyRelation
-MultiDataGenerationResult = relational.MultiDataGenerationResult
-MultiTableConfig = relational.MultiTableConfig
-MultiTableMechanism = relational.MultiTableMechanism
-
 __all__ = [
+    'AIMConfig',
+    'AttributeType',
+    'AuditReport',
+    'CalibratedMechanism',
     'CategoricalAttribute',
+    'Constraint',
+    'DataGenerationResult',
+    'DirectConfig',
+    'DiscreteConfig',
+    'DiscreteMechanism',
     'ForeignKeyRelation',
+    'FreeFormTextAttribute',
+    'IndependentConfig',
+    'MSTConfig',
+    'MechanismConfig',
     'MultiDataGenerationResult',
     'MultiTableConfig',
     'MultiTableMechanism',
     'NumericalAttribute',
     'OpenSetCategoricalAttribute',
     'PrivacyReport',
+    'SWIFTConfig',
     'Schema',
+    'TabularCodec',
     'TabularConfig',
     'TabularMechanism',
-    'TabularSynthesizer',
-    'api',
+    'TradeOffCurve',
     'calibrate',
     'checkpoint',
-    'discrete_mechanisms',
-    'domain',
     'from_yaml',
-    'local_mode',
+    'generate_synthetic_data_from_marginals',
     'relational',
-    'reporting',
-    'serialize',
     'to_yaml',
     'with_group_size',
 ]

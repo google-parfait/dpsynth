@@ -18,7 +18,7 @@ We welcome contributions in many forms:
 
 ### Bug Fixes, Issues, and Documentation
 
--   **Bug reports**: Open an [issue](https://github.com/google/dpsynth/issues)
+-   **Bug reports**: Open an [issue](https://github.com/google-parfait/dpsynth/issues)
     describing what went wrong and how to reproduce it.
 -   **Bug fixes**: Small, focused PRs that fix a specific issue are always
     appreciated.
@@ -63,46 +63,58 @@ any of them directly benefit DP Synth:
     inference engine used by the tabular mechanisms.
 -   [**dp_accounting**](https://github.com/google/differential-privacy/tree/main/python/dp_accounting):
     Privacy accounting and budget composition.
--   [**jax_privacy**](https://github.com/google-deepmind/jax_privacy):
+-   [**jax_privacy**](https://github.com/google-parfait/jax_privacy):
     Differentially private training primitives used by the text generation
     module.
 
 Contributions to these libraries — bug fixes, performance improvements, new
 features — can be surfaced into DP Synth once they land upstream.
 
-## The `contrib/` Directory
+## Scope, Starter PRs, and Standalone Ecosystem Extensions
 
-If you're proposing a **new mechanism** or a substantial new feature that
-doesn't fit neatly into the existing module structure, place it in the
-[`contrib/`](contrib/) directory. This is a staging area for experimental or
-community-contributed code that hasn't yet been integrated into the core
-library.
-
-Once a contribution in `contrib/` has landed, matured, and proven useful, we'll
-work with you to migrate it into the appropriate core module.
-
-If your contribution is a bug fix, documentation improvement, or a change to an
-existing module, submit it directly to the relevant file — `contrib/` is only
-for new standalone additions.
+*   **Claiming issues**: Before starting work, check open issues and PRs. To
+    claim an issue, leave a comment such as `"I'd like to work on this"` and a
+    maintainer will assign it to you (GitHub restricts self-assignment on public
+    repositories).
+*   **Targeted bug fixes (<50 lines)**: Bug fixes and small documentation
+    updates should be minimal and surgical (under 50 changed lines, without
+    unrelated refactors or cleanups). Small, focused PRs review fastest and are
+    the best way to build familiarity with the codebase.
+*   **New mechanisms and pure additions**: Self-contained new mechanisms and
+    pure additions can be larger; please open an issue first to align on scope
+    and API design before writing code. Experimental or domain-specific research
+    extensions are often best developed first as standalone open-source
+    repositories built on `dpsynth`, `mbi`, and `jax_privacy`, which we are
+    happy to highlight from our documentation once validated.
 
 ## Acceptance Criteria
 
 When reviewing contributions, we primarily look for two things:
 
-### 1. Simplicity
+### 1. Clean Mechanism Boundaries and Simplicity
 
-Simpler contributions with smaller diffs are more likely to be accepted. For new
-mechanisms in particular:
+For new mechanisms and subpackages, we look for a clean separation between a
+lightweight outer contract and a flexible internal implementation:
 
--   **Aim for a single file** with at most ~500 lines of code.
--   You don't need to use the same internal helper functions that existing
-    mechanisms use. If your approach is novel, a self-contained implementation
-    is perfectly fine.
--   However, your mechanism **should conform to the same API contract** as
-    existing mechanisms (e.g., implementing `DPMechanism`, accepting the same
-    calibration/configuration interface). The exception is mechanisms designed
-    for a new data modality (e.g., relational data), where a new API surface may
-    be necessary.
+-   **Implement `MechanismConfig` / `CalibratedMechanism`**: Conform to the two
+    core abstractions in
+    [`docs/mechanism_api.md`](docs/mechanism_api.md)
+    (`MechanismConfig.configure` / `calibrate` returning a `CalibratedMechanism`
+    with `dp_event` and `__call__`). This contract is lightweight and
+    modality-agnostic (`domain` and `data` can be whatever types your modality
+    requires) while ensuring consistent privacy calibration and accounting
+    across the library.
+-   **Curate the public API surface**: Be deliberate and thoughtful about what
+    is exported in the public API and what the API contract is. Do not expose
+    internal helper functions or implementation details to the top-level core
+    library.
+-   **Flexible internal implementation**: You do not need to use the same
+    internal helper functions or data structures that existing mechanisms use.
+    Because end users only depend on the curated outer API, your internal
+    implementation details and code organization can be completely
+    self-contained and change freely over time. Single-file mechanisms (~500
+    lines) are welcome for focused algorithms, while larger modality-specific
+    mechanisms can live in their own subpackage directory.
 
 ### 2. No New Heavy Dependencies
 
@@ -128,15 +140,39 @@ significantly faster than `pip`.
     [official instructions](https://docs.astral.sh/uv/getting-started/installation/).
 2.  **Create an environment and install dependencies:**
 
+    ### Linux / macOS
     ```bash
     # Create a virtual environment with Python 3.12
     uv venv --python 3.12
-    # Activate it (Linux/macOS)
+    # Activate it
     source .venv/bin/activate
     # Install all dependencies from the lockfile and install the project in editable mode
     uv pip install -r pylock.toml
     uv pip install -e .
     ```
+    ### Windows
+
+    > WSL2 is recommended for the full
+    > development environment.
+
+    **Full environment (WSL2):**
+
+    1. Install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install)
+       and a Linux distribution (e.g. Ubuntu).
+    2. Open a WSL2 terminal and install uv following the
+       [official instructions](https://docs.astral.sh/uv/getting-started/installation/)
+       for Linux.
+    3. From your WSL2 terminal, run:
+
+       ```bash
+       # Create a virtual environment with Python 3.12
+       uv venv --python 3.12
+       # Activate it
+       source .venv/bin/activate
+       # Install all dependencies from the lockfile and install the project in editable mode
+       uv pip install -r pylock.toml
+       uv pip install -e .
+       ```
 
 3.  **Updating `pylock.toml`:** Regenerate `pylock.toml` using `uv` periodically
     or when modifying dependencies in `pyproject.toml`:
@@ -173,7 +209,7 @@ use GitHub pull requests for this purpose. Consult
 information on using pull requests.
 
 Before opening a pull request, consider
-[filing an issue](https://github.com/google/dpsynth/issues) to discuss the
+[filing an issue](https://github.com/google-parfait/dpsynth/issues) to discuss the
 change. This helps us coordinate efforts and provide guidance on the best
 approach.
 

@@ -23,18 +23,18 @@ from typing import Any, Literal
 
 from absl import logging
 import dp_accounting
-from dpsynth import _calibration
-from dpsynth import api
-from dpsynth import data_generation_v3
-from dpsynth import discrete_mechanisms
-from dpsynth import domain
-from dpsynth.discrete_mechanisms import common as dm_common
-from dpsynth.local_mode import initialization
-from dpsynth.local_mode import primitives
-from dpsynth.local_mode import vectorized_transformations as vtx
+from dpsynth.core import _calibration
+from dpsynth.core import _mechanism as api
+from dpsynth.core import domain
 from dpsynth.relational import domain as rel_domain
 from dpsynth.relational import post_processing
 from dpsynth.relational import transformations
+from dpsynth.statistical import _tabular
+from dpsynth.statistical import initialization
+from dpsynth.statistical import primitives
+from dpsynth.statistical import vectorized_transformations as vtx
+from dpsynth.statistical.base import common
+from dpsynth.statistical.base import mst
 import mbi
 import numpy as np
 import pandas as pd
@@ -188,7 +188,7 @@ def _run_single_col_initializer(
   """
   if isinstance(init, initialization.NumericalInitializer):
     attr = init.attribute
-    values = np.asarray(data, dtype=float)
+    values = vtx.to_float_array(data, attr)
     if attr.clip_to_range:
       values = np.where(np.isnan(values), attr.min_value, values)
       ood_count = 0.0
@@ -265,7 +265,7 @@ def _encode_and_compress_tables(
     weights: Mapping[str, np.ndarray],
     compress_columns: bool = True,
 ) -> tuple[
-    dict[str, data_generation_v3.TabularCodec],
+    dict[str, _tabular.TabularCodec],
     dict[str, mbi.Dataset],
     dict[str, dict[str, np.ndarray]],
     dict[str, list[mbi.LinearMeasurement]],
@@ -292,13 +292,13 @@ def _encode_and_compress_tables(
     A tuple of (codecs, compressed_datasets, compression_mappings,
     one_ways_by_table).
   """
-  codecs: dict[str, data_generation_v3.TabularCodec] = {}
+  codecs: dict[str, _tabular.TabularCodec] = {}
   compressed_datasets: dict[str, mbi.Dataset] = {}
   compression_mappings: dict[str, dict[str, np.ndarray]] = {}
   one_ways_by_table: dict[str, list[mbi.LinearMeasurement]] = {}
 
   for table_name, schema in domains.items():
-    codec = data_generation_v3.TabularCodec.from_measurements(
+    codec = _tabular.TabularCodec.from_measurements(
         table_measurements[table_name], schema
     )
     raw_dataset = codec.encode(tables[table_name])
@@ -306,7 +306,7 @@ def _encode_and_compress_tables(
         raw_dataset.data, raw_dataset.domain, weights=weights[table_name]
     )
     one_ways = codec.one_way_measurements()
-    raw_mappings = dm_common.compression_mappings(
+    raw_mappings = common.compression_mappings(
         one_ways, compress_columns=compress_columns
     )
     mappings: dict[str, np.ndarray] = {
@@ -342,7 +342,7 @@ class PreprocessedTables:
 
   compressed_datasets: Mapping[str, mbi.Dataset]
   table_keys: Mapping[str, Mapping[str, np.ndarray]]
-  column_codecs: Mapping[str, data_generation_v3.TabularCodec]
+  column_codecs: Mapping[str, _tabular.TabularCodec]
   compression_mappings: Mapping[str, Mapping[str, np.ndarray]]
   noisy_root_total: float
   root_total_measurement: mbi.LinearMeasurement
@@ -415,7 +415,7 @@ def _create_table_initializers(
 ) -> dict[str, dict[str, api.MechanismConfig]]:
   """Creates per-table and per-column initializers from relational schemas."""
   return {
-      table: data_generation_v3.create_initializers(schema, numerical_bins)
+      table: _tabular.create_initializers(schema, numerical_bins)
       for table, schema in domains.items()
   }
 
@@ -830,7 +830,7 @@ def _decompress_synthetic_datasets(
 
 def _decode_synthetic_tables(
     decompressed_datasets: Mapping[str, mbi.Dataset],
-    column_codecs: Mapping[str, data_generation_v3.TabularCodec],
+    column_codecs: Mapping[str, _tabular.TabularCodec],
     domains: Mapping[str, domain.Schema],
     rng: np.random.Generator,
 ) -> dict[str, pd.DataFrame]:
@@ -932,7 +932,7 @@ class MultiTableMechanism(api.CalibratedMechanism):
     exploration_strategy: Exploration strategy ('empty_token' or 'size_sliced').
     link_sensitivities: Mapping from link name to cascading integer sensitivity.
 
-  Note: For simplicity, user-defined contraints are not supported yet.
+  Note: For simplicity, user-defined constraints are not supported yet.
   """
 
   domains: Mapping[str, domain.Schema]
@@ -1056,7 +1056,7 @@ class MultiTableConfig(api.MechanismConfig):
 
   foreign_keys: Sequence[rel_domain.ForeignKeyRelation] = ()
   discrete_mechanism: api.MechanismConfig = dataclasses.field(
-      default_factory=discrete_mechanisms.AIMConfig
+      default_factory=mst.MSTConfig
   )
   numerical_bins: int = 32
   init_budget_fraction: float = 0.1

@@ -54,11 +54,11 @@ foreign_keys = [
 # Configure relational synthesizer
 config = MultiTableConfig(
     foreign_keys=foreign_keys,
-    discrete_mechanism=dpsynth.discrete_mechanisms.AIMConfig(),
+    discrete_mechanism=dpsynth.AIMConfig(),
 )
 
 # Calibrate and run
-calibrated = config.calibrate(table_domains, epsilon=1.0, delta=1e-5)
+calibrated = dpsynth.calibrate(config, table_domains, epsilon=1.0, delta=1e-5)
 result = calibrated(rng, {"households": df_h, "persons": df_p})
 synth_tables = result.synthetic_tables
 ```

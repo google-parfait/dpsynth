@@ -28,9 +28,9 @@ import enum
 import functools
 from typing import Any
 
-from dpsynth import domain
 from dpsynth import transformations
-from dpsynth.discrete_mechanisms import common
+from dpsynth.core import domain
+from dpsynth.statistical.base import common
 import mbi
 
 
@@ -296,9 +296,11 @@ class DatasetDescriptor:
     return tuple(attr.name for attr in self.attributes)
 
   def update_from_domain_specification(
-      self, domain_spec: Mapping[str, Any]
+      self, domain_spec: domain.Schema | Mapping[str, Any]
   ) -> None:
     """Updates the attributes of the dataset descriptor from a domain specification."""
+    if isinstance(domain_spec, domain.Schema):
+      domain_spec = domain_spec.attributes
     for attr_desc in self.attributes:
       if attr_desc.name in domain_spec:
         spec = domain_spec[attr_desc.name]
