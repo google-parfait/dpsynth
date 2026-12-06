@@ -41,6 +41,7 @@ custom dataset paths and privacy budgets.
 | [tabular_transformer.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_transformer.py) | Sequence / Tabular | Neural Transformer in TabularConfig | MSNBC Clickstream |
 | [finetune_text.py](https://github.com/google-parfait/dpsynth/blob/main/examples/finetune_text.py) | Free-Form Text | DP LLM fine-tuning and auditing | PubMed Abstracts |
 | [annotate_text.py](https://github.com/google-parfait/dpsynth/blob/main/examples/annotate_text.py) + [tabular_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_synthesis.py) | Text to Tabular | Structured insights from unstructured text | WildChat |
+| [summarize_mimic.py](https://github.com/google-parfait/dpsynth/blob/main/examples/summarize_mimic.py) + [tabular_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_synthesis.py) | Multi-Table to Tabular | Per-entity summarize and synthesize | MIMIC-IV |
 
 ## Tabular Synthesis
 
@@ -220,6 +221,69 @@ to generate differentially private synthetic records:
 python tabular_synthesis.py \
     --input_path=datasets/wildchat_features.parquet \
     --domain_path=datasets/wildchat_domain.yaml
+```
+
+## Summarize and Synthesize
+
+This example combines
+[summarize_mimic.py](https://github.com/google-parfait/dpsynth/blob/main/examples/summarize_mimic.py)
+and
+[tabular_synthesis.py](https://github.com/google-parfait/dpsynth/blob/main/examples/tabular_synthesis.py)
+to demonstrate the two-stage summarize-and-synthesize pattern for complex
+multi-table records where direct tabular synthesis does not apply. First,
+`summarize_mimic.py` reduces 9 relational MIMIC-IV hospital tables (admissions,
+demographics, DRG scores, procedures, diagnoses, prescriptions, microbiology,
+ICU stays, and lab panels) into a single validated 36-feature row per patient
+using strictly within-patient transformations so patient-level sensitivity
+remains 1, and exports the inferred DPSynth domain YAML via the Pydantic
+adapter. Then `tabular_synthesis.py` runs calibrated DP tabular synthesis over
+the summarized table.
+
+Download the open-access 100-patient MIMIC-IV Clinical Database Demo v2.2
+(2.6 MB, no credentials required) with
+[download_mimic.py](https://github.com/google-parfait/dpsynth/blob/main/examples/datasets/download_mimic.py)
+and summarize each patient into a flat table and companion domain YAML:
+
+```bash
+cd examples
+python datasets/download_mimic.py
+python summarize_mimic.py \
+    --mimic_dir=datasets/mimic \
+    --output_path=datasets/mimic_summaries.csv \
+    --domain_path=datasets/mimic_domain.yaml
+```
+
+Then run `tabular_synthesis.py` on the summarized table and domain YAML to
+generate differentially private synthetic admissions:
+
+```bash
+python tabular_synthesis.py \
+    --input_path=datasets/mimic_summaries.csv \
+    --domain_path=datasets/mimic_domain.yaml \
+    --output_dir=dpsynth_output \
+    --epsilon=4.0 \
+    --delta=1e-5
+```
+
+Because 100 patients is too small for high-utility differentially private
+synthesis, realistic evaluation uses the full MIMIC-IV v3.1 dataset, which
+shares the same `hosp/` and `icu/` folder layout. Full MIMIC-IV requires
+credentialed PhysioNet access:
+
+1. Create a
+   [credentialed PhysioNet account](https://physionet.org/login/?next=/settings/credentialing/).
+2. Complete the required
+   [CITI Data or Specimens Only Research](https://physionet.org/content/mimiciv/view-required-training/3.1/#1)
+   training.
+3. Sign the project Data Use Agreement and request access on the
+   [PhysioNet MIMIC-IV v3.1 page](https://physionet.org/content/mimiciv/3.1/).
+4. Download the tables preserving `hosp/*.csv.gz` and `icu/icustays.csv.gz`
+   from the PhysioNet web UI or via `wget`, then point `--mimic_dir` to your
+   local download directory:
+
+```bash
+wget -r -N -c -np --user <username> --ask-password \
+    https://physionet.org/files/mimiciv/3.1/
 ```
 
 ## Interactive Notebooks
