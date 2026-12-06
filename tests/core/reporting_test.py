@@ -155,6 +155,90 @@ class ReportingTest(parameterized.TestCase):
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, self.report)
 
+  def test_from_dp_event_neighboring_relations(self):
+    event = dp_accounting.GaussianDpEvent(noise_multiplier=2.0)
+    replace_report = reporting.PrivacyReport.from_dp_event(
+        event,
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+        neighboring_relation=dp_accounting.NeighboringRelation.REPLACE_ONE,
+        privacy_unit='user',
+    )
+    half_sigma_add_remove = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=1.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+    )
+    self.assertEqual(replace_report.neighboring_relation, 'REPLACE_ONE')
+    self.assertEqual(replace_report.privacy_unit, 'user')
+    self.assertAlmostEqual(
+        replace_report.epsilon_deltas[0][0],
+        half_sigma_add_remove.epsilon_deltas[0][0],
+        delta=1e-2,
+    )
+    self.assertEqual(
+        dpsynth.from_yaml(dpsynth.to_yaml(replace_report)), replace_report
+    )
+
+    wor_event = dp_accounting.SampledWithoutReplacementDpEvent(
+        source_dataset_size=1000,
+        sample_size=10,
+        event=dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+    )
+    wor_report = reporting.PrivacyReport.from_dp_event(
+        wor_event,
+        target_deltas=1e-5,
+        value_discretization_interval=0.1,
+        neighboring_relation='REPLACE_ONE',
+    )
+    self.assertEqual(wor_report.neighboring_relation, 'REPLACE_ONE')
+    self.assertLess(wor_report.epsilon_deltas[0][0], float('inf'))
+
+    tree_event = dp_accounting.SingleEpochTreeAggregationDpEvent(
+        noise_multiplier=2.0, step_counts=16
+    )
+    tree_report = reporting.PrivacyReport.from_dp_event(
+        tree_event,
+        target_deltas=1e-5,
+        value_discretization_interval=0.1,
+        neighboring_relation='REPLACE_SPECIAL',
+    )
+    self.assertEqual(tree_report.neighboring_relation, 'REPLACE_SPECIAL')
+    self.assertLess(tree_report.epsilon_deltas[0][0], float('inf'))
+
+    with self.assertRaises(ValueError):
+      reporting.PrivacyReport.from_dp_event(
+          event, target_deltas=1e-5, neighboring_relation='INVALID_REL'
+      )
+
+  def test_from_dp_event_group_size(self):
+    event = dp_accounting.GaussianDpEvent(noise_multiplier=4.0)
+    grouped = reporting.PrivacyReport.from_dp_event(
+        event,
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+        group_size=2,
+        privacy_unit='user',
+    )
+    direct = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+    )
+    self.assertEqual(grouped.group_size, 2)
+    self.assertEqual(
+        grouped.dp_event, dp_accounting.GaussianDpEvent(noise_multiplier=2.0)
+    )
+    self.assertAlmostEqual(
+        grouped.epsilon_deltas[0][0], direct.epsilon_deltas[0][0], delta=1e-5
+    )
+    self.assertEqual(dpsynth.from_yaml(dpsynth.to_yaml(grouped)), grouped)
+
+    with self.assertRaises(ValueError):
+      reporting.PrivacyReport.from_dp_event(
+          event, target_deltas=1e-5, group_size=0
+      )
+
   def test_public_reexport(self):
     self.assertIs(dpsynth.PrivacyReport, reporting.PrivacyReport)
     self.assertIs(dpsynth.AuditReport, reporting.AuditReport)
