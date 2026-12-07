@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import decimal
+
 from absl.testing import absltest
+from absl.testing import parameterized
 import dpsynth
 from dpsynth import transformations
 import numpy as np
 import pandas as pd
 
 
-class TestDataTransformations(absltest.TestCase):
+class TestDataTransformations(parameterized.TestCase):
 
   def test_compose_and_inverse(self):
     transformer = transformations.DataTransformation(
@@ -44,6 +47,38 @@ class TestDataTransformations(absltest.TestCase):
     self.assertEqual(discrete_encoder('314159'), 5)
     self.assertEqual(discrete_encoder('c'), 0)
     self.assertEqual(discrete_encoder('True'), 0)
+
+  @parameterized.parameters(
+      ([0, 1, 2], 0, [('2', 2), (2.0, 2), ('abc', 0), (1.5, 0)]),
+      ([0, 1, 2], 2, [(None, 2), (pd.NA, 2), (np.nan, 2), (np.inf, 2)]),
+      ([0, 1, 2], 2, [(decimal.Decimal('Infinity'), 2)]),
+      ([0.5, 1.5], 0, [('1.5', 1), ('bad', 0), (None, 0), (10**400, 0)]),
+      (['<OOD>', '3', 'None', 'nan'], 0, [(3, 1), (None, 0), (np.nan, 0)]),
+      (['<OOD>', '<NA>'], 0, [(pd.NA, 0), ('<NA>', 1)]),
+      ([False, True], 0, [(True, 1), (np.bool_(True), 1), ('False', 0)]),
+      ([False, True], 0, [('unknown', 0), (2, 0), (1, 0), (pd.NA, 0)]),
+  )
+  def test_discrete_encoder_cross_type_and_ood(self, values, ood, cases):
+    encoder = transformations.discrete_encoder(
+        dpsynth.CategoricalAttribute(values, out_of_domain_index=ood)
+    )
+    for value, expected in cases:
+      with self.subTest(value=value):
+        self.assertEqual(encoder(value), expected)
+
+  def test_discrete_encoder_apply_dataframe(self):
+    df = pd.DataFrame({
+        'num': pd.Series([1, '2', 'bad', None, np.nan], dtype=object),
+        'flag': pd.Series([True, False, 'False', pd.NA, 2], dtype=object),
+    })
+    enc = transformations.discrete_encoder
+    transforms = {
+        'num': enc(dpsynth.CategoricalAttribute([0, 1, 2])),
+        'flag': enc(dpsynth.CategoricalAttribute([False, True])),
+    }
+    expected = pd.DataFrame({'num': [1, 2, 0, 0, 0], 'flag': [1, 0, 0, 0, 0]})
+    got = transformations.apply(df, transforms)
+    pd.testing.assert_frame_equal(got, expected)
 
   def test_discrete_encoder_inverse(self):
     attribute = dpsynth.CategoricalAttribute(

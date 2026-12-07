@@ -119,7 +119,7 @@ def discrete_encoder(
     list.
   """
   # Raw data may contain different types (e.g. int 3 for str key "3").
-  # A lambda is needed here rather than a plain dict because:
+  # A callable is needed here rather than a plain dict because:
   # (1) value_type coercion handles cross-type lookups, and
   # (2) defaultdict.__missing__ is bypassed by pd.Series.map(.get()).
   value_type = type(attribute_domain.possible_values[0])
@@ -127,7 +127,24 @@ def discrete_encoder(
       value: i for i, value in enumerate(attribute_domain.possible_values)
   }
   ood = attribute_domain.out_of_domain_index
-  transform = lambda v: index_map.get(value_type(v), ood)
+
+  def transform(v):
+    if type(v) is value_type:
+      return index_map.get(v, ood)
+    if v is None or v is pd.NA:
+      return ood
+    if value_type is bool:
+      return index_map.get(bool(v), ood) if isinstance(v, np.bool_) else ood
+    if isinstance(v, (float, np.floating)):
+      if math.isnan(v):
+        return ood
+      if value_type is int:
+        return index_map.get(int(v), ood) if float(v).is_integer() else ood
+    try:
+      return index_map.get(value_type(v), ood)
+    except (ValueError, TypeError, OverflowError):
+      return ood
+
   reverse = dict(enumerate(attribute_domain.possible_values))
   return DataTransformation(transform, reverse)  # pyrefly: ignore[bad-argument-count]
 
