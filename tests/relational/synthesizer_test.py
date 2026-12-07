@@ -24,6 +24,7 @@ from dpsynth.relational import domain as rel_domain
 from dpsynth.relational import post_processing
 from dpsynth.relational import synthesizer
 from dpsynth.relational import transformations
+from dpsynth.statistical import _tabular
 from dpsynth.statistical import initialization
 import mbi
 import numpy as np
@@ -350,7 +351,7 @@ class SynthesizerTest(absltest.TestCase):
         foreign_keys=foreign_keys,
     )
     # Calibrate solves for optimal zcdp_rho using PLD / RDP accountant.
-    mech = config.calibrate(domains, epsilon=1.0, delta=1e-5)
+    mech = dpsynth.calibrate(config, domains, epsilon=1.0, delta=1e-5)
     self.assertIsInstance(mech, synthesizer.MultiTableMechanism)
     self.assertGreater(mech.total_count_sigma, 0.0)
     self.assertLen(mech.calibrated_discrete_mechanisms, 1)
@@ -1418,12 +1419,10 @@ class SynthesizerTest(absltest.TestCase):
         ),
     }
     codecs = {
-        'Household': (
-            synthesizer.data_generation_v3.TabularCodec.from_measurements(
-                h_measurements, domains['Household']
-            )
+        'Household': _tabular.TabularCodec.from_measurements(
+            h_measurements, domains['Household']
         ),
-        'Person': synthesizer.data_generation_v3.TabularCodec.from_measurements(
+        'Person': _tabular.TabularCodec.from_measurements(
             p_measurements, domains['Person']
         ),
     }

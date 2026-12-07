@@ -18,46 +18,49 @@
 __version__ = '0.5.0'
 
 # Subpackages and legacy module aliases.
-from dpsynth import discrete_mechanisms
-from dpsynth import domain
+from dpsynth import core
 from dpsynth import relational
 
+domain = core.domain
+
 # Domain and schema specification.
-from dpsynth.constraints import Constraint
-from dpsynth.domain import AttributeType
-from dpsynth.domain import CategoricalAttribute
-from dpsynth.domain import FreeFormTextAttribute
-from dpsynth.domain import NumericalAttribute
-from dpsynth.domain import OpenSetCategoricalAttribute
-from dpsynth.domain import Schema
+AttributeType = core.AttributeType
+CategoricalAttribute = core.CategoricalAttribute
+Constraint = core.Constraint
+FreeFormTextAttribute = core.FreeFormTextAttribute
+NumericalAttribute = core.NumericalAttribute
+OpenSetCategoricalAttribute = core.OpenSetCategoricalAttribute
+Schema = core.Schema
 
 # Core mechanism lifecycle and utilities.
-from dpsynth._calibration import calibrate
-from dpsynth._calibration import with_group_size
-from dpsynth._checkpoint import checkpoint
-from dpsynth.api import CalibratedMechanism
-from dpsynth.api import MechanismConfig
-from dpsynth.serialize import from_yaml
-from dpsynth.serialize import to_yaml
+CalibratedMechanism = core.CalibratedMechanism
+MechanismConfig = core.MechanismConfig
+calibrate = core.calibrate
+checkpoint = core.checkpoint
+from_yaml = core.from_yaml
+to_yaml = core.to_yaml
+with_group_size = core.with_group_size
 
 # Privacy and auditing reports.
-from dpsynth.reporting import AuditReport
-from dpsynth.reporting import PrivacyReport
-from dpsynth.reporting import TradeOffCurve
+AuditReport = core.AuditReport
+PrivacyReport = core.PrivacyReport
+TradeOffCurve = core.TradeOffCurve
 
 # Base discrete mechanisms.
-from dpsynth.discrete_mechanisms.aim import AIMConfig
-from dpsynth.discrete_mechanisms.direct import DirectConfig
-from dpsynth.discrete_mechanisms.discrete import DiscreteConfig
-from dpsynth.discrete_mechanisms.discrete import DiscreteMechanism
-from dpsynth.discrete_mechanisms.independent import IndependentConfig
-from dpsynth.discrete_mechanisms.mst import MSTConfig
-from dpsynth.discrete_mechanisms.swift import SWIFTConfig
+from dpsynth.statistical.base.aim import AIMConfig
+from dpsynth.statistical.base.direct import DirectConfig
+from dpsynth.statistical.base.independent import IndependentConfig
+from dpsynth.statistical.base.mst import MSTConfig
+from dpsynth.statistical.base.swift import SWIFTConfig
+from dpsynth.statistical.discrete import DiscreteConfig
+from dpsynth.statistical.discrete import DiscreteMechanism
 
 # Single-table tabular synthesis.
-from dpsynth.data_generation_v3 import DataGenerationResult
-from dpsynth.data_generation_v3 import TabularConfig
-from dpsynth.data_generation_v3 import TabularMechanism
+from dpsynth.statistical._tabular import DataGenerationResult
+from dpsynth.statistical._tabular import TabularCodec
+from dpsynth.statistical._tabular import TabularConfig
+from dpsynth.statistical._tabular import TabularMechanism
+from dpsynth.statistical.postprocessing import generate_synthetic_data_from_marginals
 
 # Multi-table relational synthesis.
 ForeignKeyRelation = relational.ForeignKeyRelation
@@ -65,9 +68,9 @@ MultiDataGenerationResult = relational.MultiDataGenerationResult
 MultiTableConfig = relational.MultiTableConfig
 MultiTableMechanism = relational.MultiTableMechanism
 
-# Subpackages with optional heavyweight dependencies (such as dpsynth.training
-# and dpsynth.adapters) are intentionally not imported here so they are loaded
-# lazily only when explicitly imported by the caller.
+# Subpackages with optional heavyweight dependencies (such as dpsynth.pipeline,
+# dpsynth.training, and dpsynth.adapters) are intentionally not imported here
+# so they are loaded lazily only when explicitly imported by the caller.
 
 # Route MBI callback logs (which use print-style formatting) to
 # absl.logging.info.
@@ -105,12 +108,14 @@ __all__ = [
     'PrivacyReport',
     'SWIFTConfig',
     'Schema',
+    'TabularCodec',
     'TabularConfig',
     'TabularMechanism',
     'TradeOffCurve',
     'calibrate',
     'checkpoint',
     'from_yaml',
+    'generate_synthetic_data_from_marginals',
     'relational',
     'to_yaml',
     'with_group_size',

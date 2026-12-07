@@ -38,9 +38,10 @@ import functools
 import math
 
 import dp_accounting
-from dpsynth import api
+from dpsynth.core import _mechanism as api
 from dpsynth.training import _callbacks as callbacks
 from dpsynth.training import _gemma as model
+from dpsynth.training import _optimizers
 from dpsynth.training import _sequence_model
 from dpsynth.training import _trainer as dp_trainer
 import grain.python as grain
@@ -99,6 +100,8 @@ class DPFineTunerConfig(api.MechanismConfig):
     epochs: Expected number of times each example participates across training.
     num_bands: Number of bands in the BandMF strategy matrix.
     clipping_norm: Maximum L2 norm of per-example gradients.
+    loss_normalization: How each example's loss is normalized (see
+      ``SequenceModel.loss_fn``).
     lora_rank: Rank of the LoRA adapter matrices.
     max_seq_length: Maximum token sequence length (including special tokens).
     learning_rate: Learning rate for the default optimizer. To use a custom
@@ -107,6 +110,7 @@ class DPFineTunerConfig(api.MechanismConfig):
     microbatch_size: Physical microbatch size for per-example gradient clipping.
     log_every: Optional step interval for logging un-noised training metrics.
     checkpoint_every: Step interval for saving mid-training Orbax checkpoints.
+    canary_repeats: Held-in canary repetitions for empirical group privacy.
   """
 
   model: model.ModelName
@@ -114,17 +118,21 @@ class DPFineTunerConfig(api.MechanismConfig):
   epochs: float
   num_bands: int = 1
   clipping_norm: float = 1.0
+  loss_normalization: _sequence_model.LossNormalization = 'per_example_tokens'
   lora_rank: int = 16
   max_seq_length: int = 512
   learning_rate: float = 1e-3
   microbatch_size: int | None = None
   log_every: int | None = None
   checkpoint_every: int = 500
+  canary_repeats: int = 1
 
   def __post_init__(self):
     model.validate_model_name(self.model)
     if self.log_every and self.checkpoint_every % self.log_every != 0:
       raise ValueError('checkpoint_every must be a multiple of log_every.')
+    if self.canary_repeats < 1:
+      raise ValueError('canary_repeats must be >= 1.')
 
   def configure(self, _=None, *, budget, delta=0.0) -> DPFineTuner:
     """Returns a copy with noise_multiplier calibrated to the zCDP budget.
@@ -157,6 +165,7 @@ class DPFineTunerConfig(api.MechanismConfig):
         iterations=self.iterations,
         expected_participations=self.epochs,
         l2_clip_norm=self.clipping_norm,
+        rescale_to_unit_norm=True,
         noise_multiplier=noise_multiplier,
     )
     # Defer loading until __call__ so calibration binary search does not
@@ -167,11 +176,13 @@ class DPFineTunerConfig(api.MechanismConfig):
     return DPFineTuner(
         model=model_fn,
         mechanism_config=mechanism_config,
-        optimizer=optax.adamw(self.learning_rate),
+        optimizer=_optimizers.denoised_adamw(self.learning_rate),
         max_seq_length=self.max_seq_length,
+        loss_normalization=self.loss_normalization,
         microbatch_size=self.microbatch_size,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
+        canary_repeats=self.canary_repeats,
     )
 
 
@@ -181,15 +192,22 @@ class DPFineTuner(api.CalibratedMechanism):
 
   model: SequenceModel | SequenceModelLoader
   mechanism_config: execution_plan.ExecutionPlanConfig
-  optimizer: optax.GradientTransformation
+  optimizer: (
+      optax.GradientTransformation
+      | jax_privacy.optimizers.AugmentedGradientTransformation
+  )
   max_seq_length: int = 512
+  loss_normalization: _sequence_model.LossNormalization = 'per_example_tokens'
   microbatch_size: int | None = None
   log_every: int | None = None
   checkpoint_every: int = 500
+  canary_repeats: int = 1
 
   def __post_init__(self):
     if self.log_every and self.checkpoint_every % self.log_every != 0:
       raise ValueError('checkpoint_every must be a multiple of log_every.')
+    if self.canary_repeats < 1:
+      raise ValueError('canary_repeats must be >= 1.')
     if getattr(self.mechanism_config, 'noise_multiplier', 0.0) is None:
       raise ValueError('noise_multiplier is not set on mechanism_config.')
 
@@ -203,15 +221,15 @@ class DPFineTuner(api.CalibratedMechanism):
       rng: np.random.Generator,
       data: Sequence[tuple[str, str]] | grain.MapDataset,
       *,
-      metrics_fn: callbacks.MetricsFn | None = None,
+      metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: Sequence[tuple[str, str]] | None = None,
       target_prompts: Sequence[str] | None = None,
   ) -> FineTuneResult:
     """Tokenizes text, loads the model, and runs DP-SGD fine-tuning.
 
     When ``canaries`` are provided, they are treated as public data and split
-    50/50 at random into held-in examples (appended to ``data``) and held-out
-    examples for empirical privacy auditing.
+    50/50 at random into held-in examples (appended to ``data``, potentially
+    with repetition) and held-out examples for empirical privacy auditing.
 
     When ``target_prompts`` are provided, ``GemmaSampler`` generates synthetic
     responses at the end of training using default sampling settings. This is
@@ -225,8 +243,9 @@ class DPFineTuner(api.CalibratedMechanism):
         pairs. Only ``response`` tokens contribute to the training loss; for
         unconditional text generation, pair each document with a constant
         instruction prompt (e.g., ``("Write a research abstract.", doc)``).
-      metrics_fn: Optional ``(step, metrics) -> None`` callback invoked every
-        ``log_every`` steps with scalar summary metrics.
+      metrics_callback_fn: Optional ``(step, metrics) -> None`` callback invoked
+        every ``log_every`` steps with scalar summary metrics. Usually used to
+        write metrics to a persistent store.
       canaries: Optional public ``(prompt, response)`` pairs for DP auditing.
       target_prompts: Optional prompts to sample from for output spot-checking.
 
@@ -269,15 +288,23 @@ class DPFineTuner(api.CalibratedMechanism):
 
     trainer = dp_trainer.DPTrainer(
         init_params=trainable_params,
-        loss_fn=seq_model.loss_fn,
+        loss_fn=functools.partial(
+            seq_model.loss_fn, loss_normalization=self.loss_normalization
+        ),
         mechanism_config=self.mechanism_config,
         optimizer=self.optimizer,
         performance_flags=perf,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
+        canary_repeats=self.canary_repeats,
     )
     del trainable_params
-    state = trainer(rng, dataset, metrics_fn=metrics_fn, canaries=canary_data)
+    state = trainer(
+        rng,
+        dataset,
+        metrics_callback_fn=metrics_callback_fn,
+        canaries=canary_data,
+    )
 
     trained_model = dataclasses.replace(seq_model, params=state.params)
 

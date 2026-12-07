@@ -33,20 +33,23 @@ Example usage::
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import math
 import typing
 
 from absl import logging
 import dp_accounting
-from dpsynth import _checkpoint
-from dpsynth import api
+from dpsynth.core import _checkpoint
+from dpsynth.core import _mechanism as api
 from dpsynth.training import _callbacks as callbacks
+from dpsynth.training import _optimizers
 import grain.python as grain
 import jax
 from jax.experimental import multihost_utils
 from jax_privacy import auditing
 from jax_privacy import execution_plan
+from jax_privacy import optimizers as aug_optimizers
 from jax_privacy import training
 import numpy as np
 import optax
@@ -65,10 +68,22 @@ class TrainingResult:
   auditor: auditing.CanaryScoreAuditor | None = None
 
 
+def _l2_clip_norm(config: execution_plan.ExecutionPlanConfig) -> float | None:
+  """Returns the scalar clipping threshold of known configs, else ``None``."""
+  # ExecutionPlanConfig is a protocol that only guarantees make(), so read the
+  # threshold only from configs known to clip with a scalar l2_clip_norm.
+  if isinstance(config, execution_plan.BandMFConfig):
+    return config.l2_clip_norm
+  if isinstance(config, execution_plan.NonPrivateConfig):
+    return math.inf
+  return None
+
+
 def _setup_canaries(
     data: optax.ArrayTree | grain.MapDataset,
     canaries: optax.ArrayTree,
     rng: np.random.Generator,
+    repeats: int = 1,
 ) -> tuple[
     optax.ArrayTree | grain.MapDataset, optax.ArrayTree, optax.ArrayTree
 ]:
@@ -79,15 +94,15 @@ def _setup_canaries(
   if n < 2:
     raise ValueError(f'canaries must have >= 2 examples, got {n}.')
   perm = rng.permutation(n)
-  in_idx, out_idx = np.split(perm, 2)
+  in_idx, out_idx = np.array_split(perm, 2)
   in_canaries = jax.tree.map(lambda x: x[in_idx], canaries)
   out_canaries = jax.tree.map(lambda x: x[out_idx], canaries)
   if isinstance(data, grain.MapDataset):
     get_row = lambda i: jax.tree.map(lambda x: x[i], in_canaries)
     in_data = grain.MapDataset.range(len(in_idx)).map(get_row)
-    data = grain.MapDataset.concatenate([data, in_data])
+    data = grain.MapDataset.concatenate([data] + [in_data] * repeats)
   else:
-    fn = lambda a, b: np.concatenate([a, b], axis=0)
+    fn = lambda a, b: np.concatenate([a] + [b] * repeats, axis=0)
     data = jax.tree.map(fn, data, in_canaries)
   return data, in_canaries, out_canaries
 
@@ -122,6 +137,7 @@ class DPTrainerConfig(api.MechanismConfig):
     microbatch_size: Physical microbatch size for per-example gradient clipping.
     log_every: Optional step interval for logging un-noised training metrics.
     checkpoint_every: Step interval for saving mid-training Orbax checkpoints.
+    canary_repeats: Held-in canary repetitions for empirical group privacy.
   """
 
   init_params: training.Params
@@ -134,10 +150,13 @@ class DPTrainerConfig(api.MechanismConfig):
   microbatch_size: int | None = None
   log_every: int | None = None
   checkpoint_every: int = 100
+  canary_repeats: int = 1
 
   def __post_init__(self):
     if self.log_every and self.checkpoint_every % self.log_every != 0:
       raise ValueError('checkpoint_every must be a multiple of log_every.')
+    if self.canary_repeats < 1:
+      raise ValueError('canary_repeats must be >= 1.')
 
   def configure(self, _=None, *, budget, delta=0.0) -> DPTrainer:
     """Returns a ``DPTrainer`` with noise calibrated to the zCDP budget.
@@ -161,6 +180,7 @@ class DPTrainerConfig(api.MechanismConfig):
         iterations=self.iterations,
         expected_participations=self.epochs,
         l2_clip_norm=self.clipping_norm,
+        rescale_to_unit_norm=True,
         noise_multiplier=noise_multiplier,
     )
     perf = execution_plan.PerformanceFlags(microbatch_size=self.microbatch_size)
@@ -168,10 +188,11 @@ class DPTrainerConfig(api.MechanismConfig):
         init_params=self.init_params,
         loss_fn=self.loss_fn,
         mechanism_config=mechanism_config,
-        optimizer=optax.adamw(self.learning_rate),
+        optimizer=_optimizers.denoised_adamw(self.learning_rate),
         performance_flags=perf,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
+        canary_repeats=self.canary_repeats,
     )
 
 
@@ -182,14 +203,20 @@ class DPTrainer(api.CalibratedMechanism):
   init_params: training.Params
   loss_fn: training.LossFn
   mechanism_config: execution_plan.ExecutionPlanConfig
-  optimizer: optax.GradientTransformation
+  optimizer: (
+      optax.GradientTransformation
+      | aug_optimizers.AugmentedGradientTransformation
+  )
   performance_flags: execution_plan.PerformanceFlags | None = None
   log_every: int | None = None
   checkpoint_every: int = 100
+  canary_repeats: int = 1
 
   def __post_init__(self):
     if self.log_every and self.checkpoint_every % self.log_every != 0:
       raise ValueError('checkpoint_every must be a multiple of log_every.')
+    if self.canary_repeats < 1:
+      raise ValueError('canary_repeats must be >= 1.')
     if getattr(self.mechanism_config, 'noise_multiplier', 0.0) is None:
       raise ValueError('noise_multiplier is not set on mechanism_config.')
 
@@ -203,7 +230,7 @@ class DPTrainer(api.CalibratedMechanism):
       rng: np.random.Generator,
       data: optax.ArrayTree | grain.MapDataset,
       *,
-      metrics_fn: callbacks.MetricsFn | None = None,
+      metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: optax.ArrayTree | None = None,
   ) -> TrainingResult:
     """Runs DP-SGD training on the given dataset.
@@ -215,13 +242,15 @@ class DPTrainer(api.CalibratedMechanism):
         or (2) a ``grain.MapDataset`` whose elements ``data[i]`` are single
         unbatched example PyTrees of shape ``(...)``. In both cases, ``loss_fn``
         always receives a batched PyTree with leading axis ``(B, ...)``.
-      metrics_fn: Optional ``(step, metrics) -> None`` callback invoked every
-        ``log_every`` steps with scalar summary metrics.
+      metrics_callback_fn: Optional ``(step, metrics) -> None`` callback invoked
+        every ``log_every`` steps with scalar summary metrics. Usually used to
+        write metrics to a persistent store.
       canaries: Optional batched ``ArrayTree`` of public canary candidates with
-        an even leading dimension ``(2 * K, ...)`` (``2 * K >= 2``) and the same
+        a leading dimension of at least 2 examples (``N >= 2``) and the same
         per-example PyTree structure and leaf shapes as ``data``. Half are
-        randomly assigned as held-in (appended to ``data``) and half as held-out
-        for empirical privacy auditing in ``TrainingResult.auditor``.
+        randomly assigned as held-in (appended to ``data``, potentially with
+        repetition) and half as held-out for empirical privacy auditing in
+        ``TrainingResult.auditor``.
 
     Returns:
       A ``TrainingResult`` containing the trained parameters and optional
@@ -240,49 +269,55 @@ class DPTrainer(api.CalibratedMechanism):
     else:
       seed = 0  # Dummy placeholder; overwritten by broadcast_one_to_all below.
     seed = multihost_utils.broadcast_one_to_all(np.asarray(seed, np.int32))
-    # Seed a deterministic PRNG from rng so multi-host and resumed runs replay
-    # identical batch-selection and noise streams even for seedless CSPRNGs.
+    # Persist and broadcast seed so multi-host and resumed runs share the same
+    # canary split, audit key, and pre-first-checkpoint seed.
     rng = np.random.default_rng(int(seed))
 
     in_canaries = out_canaries = {}
     if canaries is not None:
-      data, in_canaries, out_canaries = _setup_canaries(data, canaries, rng)
+      data, in_canaries, out_canaries = _setup_canaries(
+          data, canaries, rng, self.canary_repeats
+      )
 
     perf = self.performance_flags or execution_plan.PerformanceFlags()
-    if perf.noise_seed is None:
-      perf = dataclasses.replace(perf, noise_seed=int(rng.integers(2**31)))
-
     trainer = training.DPTrainer(
         config=self.mechanism_config,
         performance_flags=perf,
         loss_fn=self.loss_fn,
         optimizer=self.optimizer,
     )
-    callback = callbacks.DefaultCallbackFn(self.log_every, metrics_fn)
-    # Copy init_params since DPTrainer.fit donates state buffers.
+    callback = callbacks.DefaultCallbackFn(
+        self.log_every,
+        metrics_callback_fn,
+        reduce_fn=functools.partial(
+            callbacks.summarize_aux,
+            l2_clip_norm=_l2_clip_norm(self.mechanism_config),
+        ),
+    )
+    # auditing below.
     init_params = jax.tree.map(jax.numpy.copy, self.init_params)
     with _checkpoint.orbax_session(
-        trainer.init,
+        functools.partial(trainer.init, rng=rng),
         init_params,
         checkpoint_every=self.checkpoint_every,
+        # Additional callback, called on each step:
         callback=callback,
     ) as (initial_state, step_callback):
-      state = trainer.fit(
-          data,
-          initial_state,
-          callback=step_callback,
-          rng_or_seed=rng,
-      )
+      state = trainer.fit(data, initial_state, callback=step_callback)
+
+    # Restore init_params leaf dtypes (e.g. bfloat16) from float32 master params
+    # before canary auditing and returning TrainingResult.
+    params = jax.tree.map(jax.numpy.astype, state.params, state.param_dtypes)
 
     auditor = None
     if canaries is not None:
       auditor = training.audit(
           self.loss_fn,
-          state.params,
+          params,
           in_canaries,
           out_canaries,
           self.init_params,
           microbatch_size=perf.microbatch_size,
           prng_key=int(rng.integers(2**31)),
       )
-    return TrainingResult(params=state.params, auditor=auditor)
+    return TrainingResult(params=params, auditor=auditor)

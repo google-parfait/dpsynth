@@ -22,16 +22,16 @@ import dataclasses
 import functools
 import math
 import os
-import sys
 import typing
 from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
-from dpsynth import serialize
 from dpsynth import training as dp_sft
+from dpsynth.core import serialize
 from dpsynth.training import _gemma as model
 from dpsynth.training import _sequence_model
+from dpsynth.training import _sft
 from flax import nnx
 import grain.python as grain
 import jax
@@ -66,6 +66,28 @@ def _make_tiny_model(vocab_size=8, embed_dim=4):
   return TinyModel(nnx.Rngs(0))
 
 
+_VOCAB_SIZE = 8
+
+
+def _uniform_sequence_model():
+  """Returns a ``SequenceModel`` whose per-token loss is log(_VOCAB_SIZE)."""
+  return dp_sft.SequenceModel(
+      params={},
+      forward_fn=lambda params, tokens: jnp.zeros((*tokens.shape, _VOCAB_SIZE)),
+      tokenize_fn=lambda example: {
+          'input_tokens': np.array([1, 2, 3, 4, 0], dtype=np.int32),
+          'loss_mask': np.array([0, 1, 1, 0, 0], dtype=np.int32),
+      },
+  )
+
+
+# Two of the four next-token targets are loss-bearing.
+_HALF_MASKED_BATCH = {
+    'input_tokens': np.array([[1, 2, 3, 4, 0]], dtype=np.int32),
+    'loss_mask': np.array([[0, 1, 1, 0, 0]], dtype=np.int32),
+}
+
+
 def _make_tiny_lora_model(vocab_size=8, embed_dim=4, lora_rank=2):
   """Creates a minimal LoRA-wrapped Flax NNX model for testing."""
 
@@ -78,9 +100,20 @@ def _make_tiny_lora_model(vocab_size=8, embed_dim=4, lora_rank=2):
           embed_dim, lora_rank, vocab_size, base_module=base, rngs=rngs
       )
 
-    def __call__(self, tokens, *args, **kwargs):
+    def compute_final_logits(self, x):
+      return self.lora(x)
+
+    def __call__(
+        self, tokens, *args, attention_mask=None, skip_lm_head=False, **kwargs
+    ):
       del args, kwargs
-      return self.lora(self.embed(tokens)), None
+      if attention_mask is not None:
+        seq_len = tokens.shape[-1]
+        if attention_mask.shape != (1, seq_len, seq_len):
+          raise ValueError(f'Bad mask shape: {attention_mask.shape}.')
+      hidden = self.embed(tokens)
+      out = hidden if skip_lm_head else self.compute_final_logits(hidden)
+      return out, None
 
   return TinyLoraModel(nnx.Rngs(0))
 
@@ -140,7 +173,48 @@ class SftLossFnTest(absltest.TestCase):
     self.assertNotAlmostEqual(loss_short, loss_full, places=3)
 
 
-class GemmaModelTest(absltest.TestCase):
+class SequenceModelLossFnTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ('per_example_tokens', 'per_example_tokens', 1.0),
+      ('sequence_length', 'sequence_length', 0.5),
+  )
+  def test_loss_normalization(self, loss_normalization, scale):
+    loss, _ = _uniform_sequence_model().loss_fn(
+        {},
+        _HALF_MASKED_BATCH,
+        jax.random.key(0),
+        loss_normalization=loss_normalization,
+    )
+    self.assertAlmostEqual(float(loss), scale * math.log(_VOCAB_SIZE), places=5)
+
+  @parameterized.named_parameters(
+      ('per_example_tokens', 'per_example_tokens', 1.0),
+      ('sequence_length', 'sequence_length', 0.5),
+  )
+  def test_token_loss_fn_bypasses_forward_fn(self, loss_normalization, scale):
+    def fail_forward(params, tokens):
+      del params, tokens
+      raise AssertionError('forward_fn should not be called')
+
+    token_loss = lambda params, tokens: jnp.full(
+        (tokens.shape[0], tokens.shape[1] - 1), math.log(_VOCAB_SIZE)
+    )
+    seq_model = dataclasses.replace(
+        _uniform_sequence_model(),
+        forward_fn=fail_forward,
+        token_loss_fn=token_loss,
+    )
+    loss, _ = seq_model.loss_fn(
+        {},
+        _HALF_MASKED_BATCH,
+        jax.random.key(0),
+        loss_normalization=loss_normalization,
+    )
+    self.assertAlmostEqual(float(loss), scale * math.log(_VOCAB_SIZE), places=5)
+
+
+class GemmaModelTest(parameterized.TestCase):
 
   def test_validate_model_name_presets(self):
     for name in typing.get_args(model.ModelName):
@@ -200,13 +274,6 @@ class GemmaModelTest(absltest.TestCase):
         model.epath.Path('gs://bucket/lora_ckpt'),
     )
 
-  def test_deprecated_text_subpackage_reexports(self):
-    sys.modules.pop('dpsynth.text', None)
-    with self.assertWarnsRegex(DeprecationWarning, 'dpsynth.training'):
-      import dpsynth.text  # pylint: disable=g-import-not-at-top
-    self.assertIs(dpsynth.text.DPFineTuner, dp_sft.DPFineTuner)
-    self.assertIs(dpsynth.text.DPTrainer, dp_sft.DPTrainer)
-
   def test_load_gemma_sequence_model_and_loss_fn(self):
     tiny_model = _make_tiny_lora_model()
     fake_example = {
@@ -224,6 +291,7 @@ class GemmaModelTest(absltest.TestCase):
       samples = seq_model.sample_fn(seq_model.params, ['q1'], 512)
 
     self.assertIsInstance(seq_model, dp_sft.SequenceModel)
+    self.assertIsNotNone(seq_model.token_loss_fn)
     self.assertEqual(seq_model.tokenize_fn(('p', 'r')), fake_example)
     self.assertEqual(samples, ['gen_q1'])
     batch = {
@@ -233,6 +301,67 @@ class GemmaModelTest(absltest.TestCase):
     loss, aux = seq_model.loss_fn(seq_model.params, batch, jax.random.key(0))
     self.assertTrue(jnp.isfinite(loss))
     self.assertIn('loss', aux)
+
+  @parameterized.parameters(0, -1)
+  def test_load_gemma_sequence_model_invalid_chunk_size(self, chunk_size):
+    with self.assertRaises(ValueError):
+      dp_sft.load_gemma_sequence_model(
+          'gemma4_e2b_it', logit_chunk_size=chunk_size
+      )
+
+  @parameterized.named_parameters(
+      ('exact_chunks', 2, 13, 4),
+      ('remainder_chunks', 3, 11, 4),
+      ('single_chunk', 2, 9, 8),
+      ('unit_chunk', 2, 4, 1),
+  )
+  def test_chunked_cross_entropy_matches_unchunked(
+      self, batch_size, seq_len, chunk_size
+  ):
+    rng = np.random.default_rng(seq_len * 31 + chunk_size)
+    vocab_size = 12
+    tiny_model = _make_tiny_lora_model(vocab_size=vocab_size, embed_dim=6)
+    with mock.patch.object(model, 'load_gemma', return_value=tiny_model):
+      chunked_model = dp_sft.load_gemma_sequence_model(
+          'gemma4_e2b_it', logit_chunk_size=chunk_size
+      )
+    unchunked_model = dataclasses.replace(chunked_model, token_loss_fn=None)
+
+    batch = {
+        'input_tokens': jnp.asarray(
+            rng.integers(0, vocab_size, size=(batch_size, seq_len)),
+            dtype=jnp.int32,
+        ),
+        'loss_mask': jnp.asarray(
+            rng.integers(0, 2, size=(batch_size, seq_len)), dtype=jnp.int32
+        ),
+    }
+    # Ensure at least one active token per example.
+    batch['loss_mask'] = batch['loss_mask'].at[:, -1].set(1)
+
+    with mock.patch.object(jax.lax, 'map', wraps=jax.lax.map) as map_spy:
+      grad_chunked = jax_privacy.clipped_grad(
+          lambda p, b: chunked_model.loss_fn(p, b, jax.random.key(0)),
+          l2_clip_norm=1.0,
+          has_aux=True,
+          batch_argnums=1,
+      )
+      c_grads, c_aux = grad_chunked(chunked_model.params, batch)
+    self.assertEqual(map_spy.called, seq_len - 1 > chunk_size)
+
+    grad_ref = jax_privacy.clipped_grad(
+        lambda p, b: unchunked_model.loss_fn(p, b, jax.random.key(0)),
+        l2_clip_norm=1.0,
+        has_aux=True,
+        batch_argnums=1,
+    )
+    r_grads, r_aux = grad_ref(unchunked_model.params, batch)
+
+    np.testing.assert_allclose(
+        c_aux.aux['loss'], r_aux.aux['loss'], rtol=1e-5, atol=1e-5
+    )
+    for cg, rg in zip(jax.tree.leaves(c_grads), jax.tree.leaves(r_grads)):
+      np.testing.assert_allclose(cg, rg, rtol=1e-5, atol=1e-5)
 
   def test_tokenize_example_unpadded(self):
     fake_sp = mock.Mock()
@@ -285,6 +414,8 @@ class DPFineTunerTest(parameterized.TestCase):
     with self.assertRaises(ValueError):
       dataclasses.replace(config, log_every=3, checkpoint_every=10)
     with self.assertRaises(ValueError):
+      dataclasses.replace(config, canary_repeats=0)
+    with self.assertRaises(ValueError):
       dp_sft.DPFineTunerConfig(
           model=typing.cast(model.ModelName, 'nonexistent'),
           iterations=100,
@@ -311,6 +442,8 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertIsNotNone(mechanism.dp_event)
     with self.assertRaises(ValueError):
       dataclasses.replace(mechanism, log_every=3, checkpoint_every=10)
+    with self.assertRaises(ValueError):
+      dataclasses.replace(mechanism, canary_repeats=0)
 
   def test_calibrate_sets_noise_multiplier(self):
     mechanism = dp_sft.DPFineTunerConfig(
@@ -331,6 +464,31 @@ class DPFineTunerTest(parameterized.TestCase):
     expected = math.sqrt(100 / (2.0 * 0.5))
     sigma = mechanism.mechanism_config.noise_multiplier
     self.assertAlmostEqual(sigma, expected)
+
+  def test_configure_passes_loss_normalization(self):
+    mechanism = dp_sft.DPFineTunerConfig(
+        model='gemma4_e2b_it',
+        iterations=100,
+        epochs=1.0,
+        loss_normalization='sequence_length',
+    ).configure(budget=0.5)
+    self.assertEqual(mechanism.loss_normalization, 'sequence_length')
+
+  def test_call_trains_with_loss_normalization(self):
+    mechanism = dataclasses.replace(
+        dp_sft.DPFineTunerConfig(
+            model='gemma4_e2b_it',
+            iterations=2,
+            epochs=1.0,
+            loss_normalization='sequence_length',
+        ).configure(budget=1.0),
+        model=_uniform_sequence_model(),
+    )
+    with mock.patch.object(_sft.dp_trainer, 'DPTrainer') as mock_trainer:
+      mechanism(rng=np.random.default_rng(0), data=[('p', 'r')])
+    loss_fn = mock_trainer.call_args.kwargs['loss_fn']
+    loss, _ = loss_fn({}, _HALF_MASKED_BATCH, jax.random.key(0))
+    self.assertAlmostEqual(float(loss), 0.5 * math.log(_VOCAB_SIZE), places=5)
 
   def test_dp_event_after_calibration(self):
     mechanism = dp_sft.DPFineTunerConfig(
@@ -412,7 +570,7 @@ class DPFineTunerTest(parameterized.TestCase):
       result = mechanism(
           np.random.default_rng(0),
           examples,
-          metrics_fn=log_fn,
+          metrics_callback_fn=log_fn,
           target_prompts=target_prompts,
       )
 
@@ -430,6 +588,46 @@ class DPFineTunerTest(parameterized.TestCase):
     else:
       mock_sampler.assert_called_once_with(mock.ANY, max_seq_length=512)
       self.assertEqual(result.samples, [('q1', 'gen_q1'), ('q2', 'gen_q2')])
+
+  def test_dp_fine_tuner_with_scale_then_privatize(self):
+    tiny_model = _make_tiny_lora_model()
+    fake_example = {
+        'input_tokens': jnp.array([1, 2, 3, 4], dtype=jnp.int32),
+        'loss_mask': jnp.array([0, 1, 1, 1], dtype=jnp.int32),
+    }
+    config = execution_plan.BandMFConfig.default(
+        num_bands=1,
+        iterations=2,
+        expected_participations=2.0,
+        l2_clip_norm=1.0,
+        noise_multiplier=0.0,
+    )
+    mechanism = dp_sft.DPFineTuner(
+        model=functools.partial(
+            model.load_gemma_sequence_model, 'gemma4_e2b_it'
+        ),
+        mechanism_config=config,
+        optimizer=jax_privacy.optimizers.scale_then_privatize(
+            optax.adamw(1e-3)
+        ),
+        log_every=1,
+    )
+    logged = []
+    with (
+        mock.patch.object(model, 'load_gemma', return_value=tiny_model),
+        mock.patch.object(model, 'tokenize_example', return_value=fake_example),
+    ):
+      result = mechanism(
+          np.random.default_rng(0),
+          [('p1', 'r1'), ('p2', 'r2')],
+          metrics_callback_fn=lambda step, m: logged.append((step, m)),
+      )
+    self.assertIsInstance(result, dp_sft.FineTuneResult)
+    self.assertEqual([step for step, _ in logged], [1, 2])
+    for _, metrics in logged:
+      self.assertIn('fraction_clipped', metrics)
+      self.assertGreaterEqual(metrics['fraction_clipped'], 0.0)
+      self.assertLessEqual(metrics['fraction_clipped'], 1.0)
 
   @parameterized.parameters(False, True)
   def test_canaries_auditing(self, use_map_dataset):
@@ -454,11 +652,12 @@ class DPFineTunerTest(parameterized.TestCase):
         mechanism_config=config,
         optimizer=optax.adamw(0.1),
         max_seq_length=4,
+        canary_repeats=2,
     )
     num_examples = 8
     examples = [('p', '1')] * num_examples
     data = grain.MapDataset.source(examples) if use_map_dataset else examples
-    canaries = [('c', str(2 + i)) for i in range(num_examples)]
+    canaries = [('c', str(2 + i)) for i in range(9)]
     tiny_model = _make_tiny_lora_model(vocab_size=16, embed_dim=8, lora_rank=4)
     with (
         mock.patch.object(model, 'load_gemma', return_value=tiny_model),
@@ -468,6 +667,7 @@ class DPFineTunerTest(parameterized.TestCase):
 
     self.assertIsNotNone(result.auditor)
     assert result.auditor is not None
+    self.assertEqual(result.auditor.num_canaries, (5, 4))
     self.assertAlmostEqual(result.auditor.attack_auroc(), 1.0, places=5)
 
   def test_yaml_round_trip(self):
@@ -477,6 +677,7 @@ class DPFineTunerTest(parameterized.TestCase):
         epochs=1.0,
         learning_rate=2e-3,
         lora_rank=8,
+        loss_normalization='sequence_length',
     )
     restored = serialize.from_yaml(
         serialize.to_yaml(config), dp_sft.DPFineTunerConfig
@@ -486,6 +687,7 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertEqual(restored.lora_rank, 8)
     self.assertEqual(restored.iterations, 100)
     self.assertEqual(restored.epochs, 1.0)
+    self.assertEqual(restored.loss_normalization, 'sequence_length')
 
   def test_pad_and_truncate(self):
     rng = np.random.default_rng(42)

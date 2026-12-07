@@ -20,6 +20,9 @@ from dpsynth.training._gemma import GemmaSampler
 from dpsynth.training._gemma import load_gemma_sequence_model
 from dpsynth.training._gemma import make_mesh
 from dpsynth.training._gemma import ModelName
+from dpsynth.training._gemma import RematConfig
+from dpsynth.training._optimizers import denoised_adamw
+from dpsynth.training._sequence_model import LossNormalization
 from dpsynth.training._sequence_model import SequenceModel
 from dpsynth.training._sft import DPFineTuner
 from dpsynth.training._sft import DPFineTunerConfig
@@ -37,11 +40,14 @@ __all__ = [
     'DPTrainerConfig',
     'FineTuneResult',
     'GemmaSampler',
+    'LossNormalization',
     'ModelName',
+    'RematConfig',
     'SequenceModel',
     'TabularTransformer',
     'TabularTransformerConfig',
     'TrainingResult',
+    'denoised_adamw',
     'load_gemma_sequence_model',
     'make_mesh',
 ]

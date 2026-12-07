@@ -15,7 +15,7 @@ limitations under the License. -->
 # Mechanism API
 
 This document covers the architectural foundations and design decisions
-underlying the DPSynth Mechanism API ({mod}`dpsynth.api`). It is written for
+underlying the DPSynth Mechanism API ({mod}`dpsynth`). It is written for
 developers extending DPSynth with new synthesis algorithms, integrating
 mechanisms into data pipelines, or auditing privacy accounting correctness.
 
@@ -60,25 +60,25 @@ created several fundamental issues:
     vectors).
 
 To resolve this, DPSynth strictly decouples the immutable **recipe**
-({class}`~dpsynth.api.MechanismConfig`) from the immutable **runnable instance**
-({class}`~dpsynth.api.CalibratedMechanism`):
+({class}`~dpsynth.MechanismConfig`) from the immutable **runnable instance**
+({class}`~dpsynth.CalibratedMechanism`):
 
-| Dimension | {class}`~dpsynth.api.MechanismConfig` | {class}`~dpsynth.api.CalibratedMechanism` |
+| Dimension | {class}`~dpsynth.MechanismConfig` | {class}`~dpsynth.CalibratedMechanism` |
 | :--- | :--- | :--- |
 | **Role** | Hyperparameter recipe / blueprint | Executable mechanism instance |
 | **Mutability** | Frozen dataclass (immutable) | Frozen dataclass (immutable) |
 | **Data Dependencies** | None (independent of data & budget) | Bound to domain & concrete budget |
 | **Privacy Parameters** | None (holds only budget fractions) | Fully concrete ($\sigma$, thresholds) |
 | **Serialization** | Fully serializable to/from YAML | Runtime only (not serialized) |
-| **Interface** | `.configure()`, `.calibrate()` | `dp_event`, `__call__(rng, data)` |
+| **Interface** | `.configure()` | `dp_event`, `__call__(rng, data)` |
 
 By enforcing this separation:
 
 1.  **Immutability**: Once constructed, a
-    {class}`~dpsynth.api.CalibratedMechanism` cannot be modified or
+    {class}`~dpsynth.CalibratedMechanism` cannot be modified or
     un-calibrated.
 2.  **Strict Type Safety**: All parameters on
-    {class}`~dpsynth.api.CalibratedMechanism` are non-nullable; no defensive
+    {class}`~dpsynth.CalibratedMechanism` are non-nullable; no defensive
     assertions are required.
 3.  **Clean Separation of Concerns**: Algorithm designers specify *how to
     partition budget* in the config, while the calibrated mechanism focuses
@@ -103,7 +103,7 @@ import dpsynth
 
 # Step 1: Instantiate a reusable configuration recipe.
 config = dpsynth.TabularConfig(
-    discrete_mechanism=dpsynth.discrete_mechanisms.AIMConfig(
+    discrete_mechanism=dpsynth.AIMConfig(
         pgm_iters=5000,
         max_marginal_size=10_000_000,
         select_budget_fraction=0.5,
@@ -120,14 +120,14 @@ serialized to disk via `dpsynth.to_yaml(config)`.
 
 In Step 2, the configuration recipe is bound to a specific domain and
 target $(\varepsilon, \delta)$-DP budget via
-{meth}`~dpsynth.api.MechanismConfig.calibrate`:
+{func}`~dpsynth.calibrate`:
 
 1.  **A Domain/Schema**: Specifies attribute classifications (categorical,
     numerical, open-set), value domains, and cross-attribute constraints.
 2.  **A Privacy Budget $(\varepsilon, \delta)$**: Target differential privacy
     parameters.
 
-This produces a concrete, runnable {class}`~dpsynth.api.CalibratedMechanism`:
+This produces a concrete, runnable {class}`~dpsynth.CalibratedMechanism`:
 
 ```python
 # Define domain schema:
@@ -140,13 +140,13 @@ schema = dpsynth.Schema({
 })
 
 # Calibrate to target (epsilon, delta)-DP:
-calibrated = config.calibrate(schema, epsilon=1.0, delta=1e-5)
+calibrated = dpsynth.calibrate(config, schema, epsilon=1.0, delta=1e-5)
 ```
 
 ### Step 3: Run on Sensitive Data
 
 In Step 3, the calibrated mechanism is executed on sensitive data. The
-calibrated instance is directly callable ({meth}`~dpsynth.api.CalibratedMechanism.__call__`):
+calibrated instance is directly callable ({meth}`~dpsynth.CalibratedMechanism.__call__`):
 
 ```python
 import numpy as np
@@ -213,7 +213,7 @@ this point is critical to understand the design decisions and correctness of the
 ### `calibrate(epsilon, delta)`:
 
 `calibrate()` is a concrete method defined once on the base
-{class}`~dpsynth.api.MechanismConfig` class. It serves users who want to specify
+{class}`~dpsynth.MechanismConfig` class. It serves users who want to specify
 a specific $(\varepsilon, \delta)$ target. The zcdp_rho intermediate
 representation is mostly hidden from users of `calibrate()`. Calibrate is
 implemented internally using `dp_accouning.calibrate_dp_mechanism`, using
@@ -285,7 +285,7 @@ composed or split as cleanly:
 Because these heterogeneous parameters cannot be directly combined,
 `configure()` accepts a single scalar `zcdp_rho` and translates it into each
 sub-mechanisms natural parameters in closed form. The mechanism then exposes
-its exact composition via its {attr}`~dpsynth.api.CalibratedMechanism.dp_event`,
+its exact composition via its {attr}`~dpsynth.CalibratedMechanism.dp_event`,
 enabling `calibrate()` to provide numerically tight accounting.
 
 ## Correctness of `calibrate()` vs. `configure()`

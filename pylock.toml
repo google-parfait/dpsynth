@@ -944,7 +944,7 @@ wheels = [{ url = "https://files.pythonhosted.org/packages/ca/87/0c0ca8433e1135f
 [[packages]]
 name = "jax-privacy"
 version = "2.5.0"
-vcs = { type = "git", url = "https://github.com/google-parfait/jax_privacy.git", commit-id = "aac4d2834929e3a84a6ebec8fe4be26976ba70d5" }
+vcs = { type = "git", url = "https://github.com/google-parfait/jax_privacy.git", commit-id = "e5d935a525024a78360e12f2a074d0c6efa7b67e" }
 
 [[packages]]
 name = "jaxlib"
