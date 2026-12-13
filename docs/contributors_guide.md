@@ -45,7 +45,7 @@ dpsynth/
 
 The central abstraction bridging data formats with mathematical mechanisms is
 the **DatasetDescriptor** located
-in [`dataset_descriptors/dataset_descriptor.py`](../dataset_descriptors/dataset_descriptor.py).
+in [`dataset_descriptors/dataset_descriptor.py`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/dataset_descriptors/dataset_descriptor.py).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -216,7 +216,7 @@ leverage the correct PipelineDP primitives for privacy-preserving operations:
 When executing distributed jobs, tracking differential privacy budget
 consumption and synthesis fidelity is vital. DPSynth captures this metadata in a
 standardized Protocol Buffer defined
-in [`diagnostic_info.proto`](../diagnostic_info.proto).
+in [`diagnostic_info.proto`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/diagnostic_info.proto).
 
 ```protobuf
 message DiagnosticInformation {
