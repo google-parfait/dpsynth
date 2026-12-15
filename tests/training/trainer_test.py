@@ -14,6 +14,7 @@
 
 
 import dataclasses
+import os
 from unittest import mock
 
 from absl.testing import absltest
@@ -167,7 +168,171 @@ class DPTrainerTest(parameterized.TestCase):
     train_state = trainer(rng=np.random.default_rng(42), data=data)
     self.assertIsNotNone(train_state)
 
-  def test_checkpoint_resumes_mid_training_and_skips_completed(self):
+  def test_single_bucket_matches_default_trainer(self):
+    params, _ = _dummy_params_and_loss()
+    data = {'x': np.random.default_rng(0).normal(size=(10, 4, 4))}
+    config = dp_trainer.DPTrainerConfig(
+        init_params=params,
+        loss_fn=_quadratic_loss,
+        iterations=4,
+        epochs=2,
+    )
+    minibatched = dataclasses.replace(config, minibatch_size=3)
+
+    expected = config.configure(budget=1.0)(np.random.default_rng(1), data)
+    mechanism = minibatched.configure(budget=1.0)
+    self.assertEqual(mechanism.minibatch_size, 3)
+    for bucket_ids in (None, np.zeros(10, dtype=np.int32)):
+      result = mechanism(np.random.default_rng(1), data, bucket_ids=bucket_ids)
+      np.testing.assert_allclose(
+          result.params['w'], expected.params['w'], rtol=1e-5, atol=1e-5
+      )
+
+  @parameterized.named_parameters(
+      ('non_empty_last_bucket', 4),
+      ('empty_last_bucket', 0),
+  )
+  def test_bucket_ids_with_canaries(self, num_long):
+    def loss_fn(params, batch, prng):
+      del prng
+      x = batch['x']
+      return jnp.mean((params['w'][: x.shape[-1]] - x) ** 2), ()
+
+    config = jax_privacy.execution_plan.BandMFConfig.default(
+        num_bands=1,
+        iterations=20,
+        expected_participations=10,
+        l2_clip_norm=1.0,
+        noise_multiplier=0.0,
+    )
+    trainer = dp_trainer.DPTrainer(
+        init_params={'w': jnp.zeros(8)},
+        loss_fn=loss_fn,
+        mechanism_config=config,
+        optimizer=optax.sgd(0.1),
+        minibatch_size=(4, 2),
+        canary_repeats=2,
+    )
+    short = [{'x': np.zeros(4, dtype=np.float32)}] * 4
+    long = [{'x': np.zeros(8, dtype=np.float32)}] * num_long
+    data = grain.MapDataset.source(short + long)
+    bucket_ids = np.array([0] * 4 + [1] * num_long)
+    canaries = {'x': jnp.eye(9, 8)}
+
+    orig_fit = _trainer.experimental_training.DPTrainer.fit
+    seen_bucket_ids = []
+
+    def fit_spy(self_t, ds, *args, **kwargs):
+      seen_bucket_ids.append(kwargs['bucket_ids'])
+      return orig_fit(self_t, ds, *args, **kwargs)
+
+    with mock.patch.object(
+        _trainer.experimental_training.DPTrainer,
+        'fit',
+        autospec=True,
+        side_effect=fit_spy,
+    ):
+      result = trainer(
+          np.random.default_rng(0),
+          data,
+          canaries=canaries,
+          bucket_ids=bucket_ids,
+      )
+
+    self.assertTrue(np.all(seen_bucket_ids[0][4 + num_long :] == 1))
+    assert result.auditor is not None
+    self.assertEqual(result.auditor.num_canaries, (5, 4))
+    self.assertAlmostEqual(result.auditor.attack_auroc(), 1.0, places=5)
+
+  def test_bucket_ids_validation(self):
+    params, loss_fn = _dummy_params_and_loss()
+    config = dp_trainer.DPTrainerConfig(
+        init_params=params, loss_fn=loss_fn, iterations=2, epochs=1
+    ).configure(budget=1.0)
+    data = {'x': jnp.zeros((4, 4, 4))}
+    bucket_ids = np.zeros(4, dtype=np.int32)
+    canaries = {'x': jnp.zeros((2, 4, 4))}
+    with self.assertRaisesRegex(ValueError, 'requires minibatch_size'):
+      config(np.random.default_rng(0), data, bucket_ids=bucket_ids)
+    with self.assertRaisesRegex(ValueError, 'requires bucket_ids'):
+      dataclasses.replace(config, minibatch_size=(2, 2))(
+          np.random.default_rng(0), data
+      )
+    with self.assertRaisesRegex(ValueError, 'per-bucket minibatch_size'):
+      dataclasses.replace(config, minibatch_size=2)(
+          np.random.default_rng(0),
+          data,
+          canaries=canaries,
+          bucket_ids=bucket_ids,
+      )
+
+  def test_bucket_dataset_scans_and_caches_per_host(self):
+    # Lengths 3, 4, 4, 3, 7, 11, 5, 4 -> buckets 0, 0, 0, 0, 1, 1, 1, 0.
+    examples = [np.arange(n, dtype=np.int32) for n in (3, 4, 4, 3, 7, 11, 5, 4)]
+    pad_fn = lambda x, n: np.pad(x[:n], (0, max(0, n - len(x))))
+    rows = []
+
+    def record(row):
+      rows.append(row)
+      return np.zeros((3, len(row)), np.int32)
+
+    def bucket_on(host, allgather):
+      with (
+          mock.patch.object(jax, 'process_count', return_value=3),
+          mock.patch.object(jax, 'process_index', return_value=host),
+          mock.patch.object(
+              _trainer.multihost_utils, 'process_allgather', allgather
+          ),
+      ):
+        return dp_trainer.bucket_dataset(
+            examples, (4, 8), length_fn=len, pad_fn=pad_fn
+        )
+
+    ckpt_dir = self.create_tempdir().full_path
+    with (
+        mock.patch.object(
+            _trainer, '_scan_lengths', wraps=_trainer._scan_lengths
+        ) as scan_lengths,
+        dpsynth.checkpoint(ckpt_dir, 'run_1'),
+    ):
+      # Every host first scans its share, then every host gathers all rows.
+      for host in range(3):
+        bucket_on(host, record)
+      gathered = np.stack(rows)
+      for host in range(3):
+        dataset, bucket_ids = bucket_on(host, lambda unused_row: gathered)
+        self.assertSequenceEqual(bucket_ids.tolist(), [0, 0, 0, 0, 1, 1, 1, 0])
+        self.assertSequenceEqual(
+            [len(dataset[i]) for i in range(8)], [4, 4, 4, 4, 8, 8, 8, 4]
+        )
+        cache = os.path.join(
+            ckpt_dir, 'run_1', f'example_lengths_{host}_of_3.npz'
+        )
+        self.assertTrue(os.path.exists(cache))
+    # The second round loads each host's share from its checkpoint file.
+    self.assertEqual(scan_lengths.call_count, 3)
+
+  def test_bucket_dataset_spans_batches_and_validates_buckets(self):
+    # 600 examples span two full 256-example scan batches plus a partial batch.
+    lengths = np.arange(600) % 8
+    examples = [np.zeros(n, np.int32) for n in lengths]
+    pad_fn = lambda x, n: np.pad(x[:n], (0, max(0, n - len(x))))
+    dataset, bucket_ids = dp_trainer.bucket_dataset(
+        examples, (2, 4, 6), length_fn=len, pad_fn=pad_fn, cache_name=None
+    )
+    expected = np.searchsorted((2, 4, 6), np.minimum(lengths, 6))
+    np.testing.assert_array_equal(bucket_ids, expected)
+    self.assertLen(dataset[7], 6)
+    for bad_buckets in ((), (4, 4), (8, 4)):
+      with self.assertRaisesRegex(ValueError, 'strictly increasing'):
+        dp_trainer.bucket_dataset(
+            examples[:4], bad_buckets, length_fn=len, pad_fn=pad_fn
+        )
+
+  @parameterized.named_parameters(('default', None), ('bucketed', 3))
+  def test_checkpoint_resumes_mid_training_and_skips_completed(
+      self, minibatch_size
+  ):
     # Runs a 6-step training job (saving checkpoints every 2 steps) across
     # three invocations: (1) raises at step 4 via interrupt_at_4 to simulate
     # preemption after the step-4 checkpoint, (2) resumes from step 4 to finish
@@ -175,6 +340,9 @@ class DPTrainerTest(parameterized.TestCase):
     ckpt_dir = self.create_tempdir().full_path
     params, loss_fn = _dummy_params_and_loss()
     data = {'x': jnp.arange(128, dtype=jnp.float32).reshape((8, 4, 4))}
+    bucket_ids = (
+        np.zeros(8, dtype=np.int32) if minibatch_size is not None else None
+    )
     base_config = dp_trainer.DPTrainerConfig(
         init_params=params,
         loss_fn=loss_fn,
@@ -182,13 +350,16 @@ class DPTrainerTest(parameterized.TestCase):
         epochs=3,
         num_bands=2,
         learning_rate=1e-2,
+        minibatch_size=minibatch_size,
         log_every=1,
         checkpoint_every=2,
     )
     base_trainer = base_config.configure(budget=1.0)
 
     # Uninterrupted reference run without checkpointing.
-    expected = base_trainer(rng=np.random.default_rng(42), data=data)
+    expected = base_trainer(
+        rng=np.random.default_rng(42), data=data, bucket_ids=bucket_ids
+    )
 
     # First run inside dpsynth.checkpoint: simulate preemption after step 4.
     steps_run_1 = []
@@ -205,6 +376,7 @@ class DPTrainerTest(parameterized.TestCase):
             rng=np.random.default_rng(42),
             data=data,
             metrics_callback_fn=interrupt_at_4,
+            bucket_ids=bucket_ids,
         )
     self.assertEqual(steps_run_1, [1, 2, 3, 4])
 
@@ -214,7 +386,10 @@ class DPTrainerTest(parameterized.TestCase):
     log_2 = lambda s, m: steps_run_2.append(s)
     with dpsynth.checkpoint(ckpt_dir, 'run_1', cleanup=False):
       resumed = base_trainer(
-          np.random.default_rng(999), data, metrics_callback_fn=log_2
+          np.random.default_rng(999),
+          data,
+          metrics_callback_fn=log_2,
+          bucket_ids=bucket_ids,
       )
     self.assertEqual(steps_run_2, [5, 6])
     np.testing.assert_allclose(
@@ -226,7 +401,10 @@ class DPTrainerTest(parameterized.TestCase):
     log_3 = lambda s, m: steps_run_3.append(s)
     with dpsynth.checkpoint(ckpt_dir, 'run_1'):
       cached = base_trainer(
-          np.random.default_rng(123), data, metrics_callback_fn=log_3
+          np.random.default_rng(123),
+          data,
+          metrics_callback_fn=log_3,
+          bucket_ids=bucket_ids,
       )
     self.assertEqual(steps_run_3, [])
     np.testing.assert_allclose(

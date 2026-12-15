@@ -38,6 +38,7 @@ import jax
 import jax.numpy as jnp
 import jax_privacy
 from jax_privacy import execution_plan
+from jax_privacy.experimental import training as experimental_training
 import numpy as np
 import optax
 
@@ -116,6 +117,36 @@ def _make_tiny_lora_model(vocab_size=8, embed_dim=4, lora_rank=2):
       return out, None
 
   return TinyLoraModel(nnx.Rngs(0))
+
+
+def _tokenize_by_length(example):
+  """Tokenizes ``('p', 'n')`` into 2 prompt tokens and n response tokens."""
+  mask = np.array([0, 0] + [1] * int(example[1]), dtype=np.int32)
+  tokens = np.arange(mask.size, dtype=np.int32) % _VOCAB_SIZE
+  return {'input_tokens': tokens, 'loss_mask': mask}
+
+
+def _bucketed_fine_tuner(**kwargs):
+  """Returns a ``DPFineTuner`` with sequence length buckets 4 and 8."""
+  config = execution_plan.BandMFConfig.default(
+      num_bands=1,
+      iterations=3,
+      expected_participations=2.0,
+      noise_multiplier=0.5,
+  )
+  defaults = dict(seq_length_buckets=(4, 8), minibatch_size=(4, 2))
+  return dp_sft.DPFineTuner(
+      model=functools.partial(model.load_gemma_sequence_model, 'gemma4_e2b_it'),
+      mechanism_config=config,
+      optimizer=optax.sgd(0.1),
+      max_seq_length=8,
+      **(defaults | kwargs),
+  )
+
+
+# Token lengths 3, 4, 4, 3, 7, 11, 5, 4 fall into buckets 0, 0, 0, 0, 1, 1, 1, 0
+# (the length-11 example is truncated to max_seq_length).
+_BUCKETED_EXAMPLES = [('p', str(n)) for n in (1, 2, 2, 1, 5, 9, 3, 2)]
 
 
 class SftLossFnTest(absltest.TestCase):
@@ -670,6 +701,107 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertEqual(result.auditor.num_canaries, (5, 4))
     self.assertAlmostEqual(result.auditor.attack_auroc(), 1.0, places=5)
 
+  @parameterized.named_parameters(
+      ('per_example_tokens_int_minibatch', 'per_example_tokens', 4, False),
+      (
+          'sequence_length_per_bucket_map_dataset',
+          'sequence_length',
+          (4, 2),
+          True,
+      ),
+  )
+  def test_seq_length_buckets_match_unbucketed(
+      self, loss_normalization, minibatch_size, use_map_dataset
+  ):
+    bucketed = _bucketed_fine_tuner(
+        loss_normalization=loss_normalization, minibatch_size=minibatch_size
+    )
+    unbucketed = dataclasses.replace(
+        bucketed, seq_length_buckets=None, minibatch_size=None
+    )
+    data = (
+        grain.MapDataset.source(_BUCKETED_EXAMPLES)
+        if use_map_dataset
+        else _BUCKETED_EXAMPLES
+    )
+    canaries = [('c', str(n)) for n in (1, 2, 3, 4)]
+    orig_fit = experimental_training.DPTrainer.fit
+    fit_calls = []
+
+    def fit_spy(trainer, dataset, *args, **kwargs):
+      fit_calls.append((dataset, kwargs['bucket_ids']))
+      return orig_fit(trainer, dataset, *args, **kwargs)
+
+    results = []
+    for mechanism in (unbucketed, bucketed):
+      tiny_model = _make_tiny_lora_model()
+      with (
+          mock.patch.object(model, 'load_gemma', return_value=tiny_model),
+          mock.patch.object(
+              model, 'tokenize_example', side_effect=_tokenize_by_length
+          ),
+          mock.patch.object(
+              experimental_training.DPTrainer,
+              'fit',
+              autospec=True,
+              side_effect=fit_spy,
+          ),
+      ):
+        result = mechanism(np.random.default_rng(0), data, canaries=canaries)
+      results.append(result)
+
+    self.assertLen(fit_calls, 1)
+    dataset, bucket_ids = fit_calls[0]
+    self.assertSequenceEqual(
+        bucket_ids.tolist(), [0, 0, 0, 0, 1, 1, 1, 0, 1, 1]
+    )
+    padded_lengths = [len(dataset[i]['input_tokens']) for i in range(10)]
+    self.assertSequenceEqual(padded_lengths, [4, 4, 4, 4, 8, 8, 8, 4, 8, 8])
+    assert results[0].auditor is not None and results[1].auditor is not None
+    self.assertEqual(results[1].auditor.num_canaries, (2, 2))
+    self.assertAlmostEqual(
+        results[1].auditor.attack_auroc(),
+        results[0].auditor.attack_auroc(),
+        places=5,
+    )
+    jax.tree.map(
+        lambda x, y: np.testing.assert_allclose(x, y, rtol=1e-4, atol=1e-6),
+        results[0].model.params,
+        results[1].model.params,
+    )
+
+  @parameterized.named_parameters(
+      ('no_minibatch', {'minibatch_size': None}, 'requires minibatch_size'),
+      (
+          'seq_minibatch_no_buckets',
+          {'seq_length_buckets': None},
+          'requires seq_length_buckets',
+      ),
+      ('not_ending_at_max', {'seq_length_buckets': (2, 4)}, 'must increase'),
+      ('not_increasing', {'seq_length_buckets': (8, 4, 8)}, 'must increase'),
+      ('size_count', {'minibatch_size': (4, 2, 1)}, 'one size per bucket'),
+  )
+  def test_seq_length_buckets_validation(self, kwargs, error_regex):
+    with self.assertRaisesRegex(ValueError, error_regex):
+      _bucketed_fine_tuner(**kwargs)
+    with self.assertRaisesRegex(ValueError, error_regex):
+      dp_sft.DPFineTunerConfig(
+          model='gemma4_e2b_it',
+          iterations=3,
+          epochs=2.0,
+          max_seq_length=8,
+          **(dict(seq_length_buckets=(4, 8), minibatch_size=(4, 2)) | kwargs),
+      )
+
+  def test_int_minibatch_without_buckets(self):
+    mechanism = dataclasses.replace(
+        _bucketed_fine_tuner(seq_length_buckets=None, minibatch_size=4),
+        model=_uniform_sequence_model(),
+    )
+    with mock.patch.object(_sft.dp_trainer, 'DPTrainer') as mock_trainer:
+      mechanism(rng=np.random.default_rng(0), data=[('p', 'r')])
+    self.assertEqual(mock_trainer.call_args.kwargs['minibatch_size'], 4)
+
   def test_yaml_round_trip(self):
     config = dp_sft.DPFineTunerConfig(
         model='gemma4_e2b_it',
@@ -678,6 +810,8 @@ class DPFineTunerTest(parameterized.TestCase):
         learning_rate=2e-3,
         lora_rank=8,
         loss_normalization='sequence_length',
+        seq_length_buckets=(256, 512),
+        minibatch_size=(8, 4),
     )
     restored = serialize.from_yaml(
         serialize.to_yaml(config), dp_sft.DPFineTunerConfig
@@ -688,6 +822,11 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertEqual(restored.iterations, 100)
     self.assertEqual(restored.epochs, 1.0)
     self.assertEqual(restored.loss_normalization, 'sequence_length')
+    self.assertSequenceEqual(restored.seq_length_buckets, (256, 512))
+    self.assertSequenceEqual(restored.minibatch_size, (8, 4))
+    mechanism = restored.configure(budget=0.5)
+    self.assertSequenceEqual(mechanism.seq_length_buckets, (256, 512))
+    self.assertSequenceEqual(mechanism.minibatch_size, (8, 4))
 
   def test_pad_and_truncate(self):
     rng = np.random.default_rng(42)

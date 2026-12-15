@@ -32,8 +32,11 @@ Example usage::
 
 from __future__ import annotations
 
+import bisect
+from collections.abc import Callable, Sequence
 import dataclasses
 import functools
+import itertools
 import json
 import math
 import typing
@@ -51,6 +54,7 @@ from jax_privacy import auditing
 from jax_privacy import execution_plan
 from jax_privacy import optimizers as aug_optimizers
 from jax_privacy import training
+from jax_privacy.experimental import training as experimental_training
 import numpy as np
 import optax
 
@@ -77,6 +81,72 @@ def _l2_clip_norm(config: execution_plan.ExecutionPlanConfig) -> float | None:
   if isinstance(config, execution_plan.NonPrivateConfig):
     return math.inf
   return None
+
+
+def _scan_lengths(
+    dataset: grain.MapDataset, length_fn: Callable[[typing.Any], int]
+) -> np.ndarray:
+  """Returns the integer length of every example in ``dataset``."""
+  # Batches give each Grain reader thread a run of examples instead of one.
+  flat = itertools.chain.from_iterable(dataset.map(length_fn).batch(256))
+  return np.fromiter(flat, np.int32, len(dataset))
+
+
+def bucket_dataset(
+    data: Sequence[typing.Any] | grain.MapDataset,
+    buckets: Sequence[int],
+    *,
+    length_fn: Callable[[typing.Any], int],
+    pad_fn: Callable[[typing.Any, int], typing.Any],
+    cache_name: str | None = 'example_lengths',
+) -> tuple[grain.MapDataset, np.ndarray]:
+  """Lazily pads examples to the smallest fitting bucket and returns bucket IDs.
+
+  Scans example lengths once across JAX processes (caching each host's share in
+  the active ``dpsynth.checkpoint`` directory when ``cache_name`` is set) and
+  maps each example to the smallest boundary in ``buckets`` that fits it
+  (truncating to ``buckets[-1]``).
+
+  Args:
+    data: Sequence or ``grain.MapDataset`` of unpadded examples.
+    buckets: Strictly increasing bucket length boundaries.
+    length_fn: Maps an example to its unpadded integer length.
+    pad_fn: ``(example, target_length) -> padded_example`` padding/truncation.
+    cache_name: Checkpoint cache prefix per host, or ``None`` to skip caching.
+
+  Returns:
+    ``(dataset, bucket_ids)`` for ``DPTrainer(..., bucket_ids=bucket_ids)``.
+  """
+  buckets = tuple(buckets)
+  if not buckets or list(buckets) != sorted(set(buckets)):
+    raise ValueError('buckets must be non-empty and strictly increasing.')
+  if not isinstance(data, grain.MapDataset):
+    data = grain.MapDataset.source(data)
+  # Each host scans every num_hosts-th example; the checkpoint caches its share.
+  host, num_hosts = jax.process_index(), jax.process_count()
+  shard = data[host::num_hosts]
+  if cache_name is None:
+    local = _scan_lengths(shard, length_fn)
+  else:
+    local = _checkpoint.get_or_compute(
+        f'{cache_name}_{host}_of_{num_hosts}',
+        functools.partial(_scan_lengths, length_fn=length_fn),
+        shard,
+        rng=None,
+    )
+  # Row h of the gathered rows holds examples h, h + num_hosts, ...
+  row = np.zeros(math.ceil(len(data) / num_hosts), np.int32)
+  row[: len(local)] = local
+  rows = np.asarray(multihost_utils.process_allgather(row))
+  lengths = rows.T.reshape(-1)[: len(data)]
+  bucket_ids = np.searchsorted(buckets, np.minimum(lengths, buckets[-1]))
+
+  def pad_to_bucket(example):
+    length = min(length_fn(example), buckets[-1])
+    target = buckets[bisect.bisect_left(buckets, length)]
+    return pad_fn(example, target)
+
+  return data.map(pad_to_bucket), bucket_ids
 
 
 def _setup_canaries(
@@ -135,6 +205,7 @@ class DPTrainerConfig(api.MechanismConfig):
       optimizer, call ``dataclasses.replace(mechanism, optimizer=...)`` on the
       calibrated mechanism returned by ``configure`` or ``dpsynth.calibrate``.
     microbatch_size: Physical microbatch size for per-example gradient clipping.
+    minibatch_size: Optional minibatch size (or one per bucket).
     log_every: Optional step interval for logging un-noised training metrics.
     checkpoint_every: Step interval for saving mid-training Orbax checkpoints.
     canary_repeats: Held-in canary repetitions for empirical group privacy.
@@ -148,6 +219,7 @@ class DPTrainerConfig(api.MechanismConfig):
   clipping_norm: float = 1.0
   learning_rate: float = 1e-3
   microbatch_size: int | None = None
+  minibatch_size: int | Sequence[int] | None = None
   log_every: int | None = None
   checkpoint_every: int = 100
   canary_repeats: int = 1
@@ -190,6 +262,7 @@ class DPTrainerConfig(api.MechanismConfig):
         mechanism_config=mechanism_config,
         optimizer=_optimizers.denoised_adamw(self.learning_rate),
         performance_flags=perf,
+        minibatch_size=self.minibatch_size,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
         canary_repeats=self.canary_repeats,
@@ -208,6 +281,7 @@ class DPTrainer(api.CalibratedMechanism):
       | aug_optimizers.AugmentedGradientTransformation
   )
   performance_flags: execution_plan.PerformanceFlags | None = None
+  minibatch_size: int | Sequence[int] | None = None
   log_every: int | None = None
   checkpoint_every: int = 100
   canary_repeats: int = 1
@@ -232,6 +306,7 @@ class DPTrainer(api.CalibratedMechanism):
       *,
       metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: optax.ArrayTree | None = None,
+      bucket_ids: np.typing.ArrayLike | None = None,
   ) -> TrainingResult:
     """Runs DP-SGD training on the given dataset.
 
@@ -251,11 +326,24 @@ class DPTrainer(api.CalibratedMechanism):
         randomly assigned as held-in (appended to ``data``, potentially with
         repetition) and half as held-out for empirical privacy auditing in
         ``TrainingResult.auditor``.
+      bucket_ids: Optional per-example bucket IDs (requires ``minibatch_size``),
+        grouping each step's examples by bucket.
 
     Returns:
       A ``TrainingResult`` containing the trained parameters and optional
       canary score auditor.
     """
+    canary_bucket = None
+    if bucket_ids is not None:
+      if self.minibatch_size is None:
+        raise ValueError('bucket_ids requires minibatch_size.')
+      if canaries is not None:
+        if isinstance(self.minibatch_size, int):
+          raise ValueError(
+              'canaries with bucket_ids requires per-bucket minibatch_size.'
+          )
+        canary_bucket = len(self.minibatch_size) - 1
+      bucket_ids = np.asarray(bucket_ids)
     cfg = typing.cast(typing.Any, self.mechanism_config)
     d = dataclasses.asdict(cfg)
     if hasattr(cfg, 'strategy') and cfg.strategy is not None:
@@ -278,14 +366,30 @@ class DPTrainer(api.CalibratedMechanism):
       data, in_canaries, out_canaries = _setup_canaries(
           data, canaries, rng, self.canary_repeats
       )
+      if bucket_ids is not None and canary_bucket is not None:
+        num_held_in = len(jax.tree.leaves(in_canaries)[0]) * self.canary_repeats
+        bucket_ids = np.concatenate(
+            [bucket_ids, np.full(num_held_in, canary_bucket)]
+        )
 
     perf = self.performance_flags or execution_plan.PerformanceFlags()
-    trainer = training.DPTrainer(
-        config=self.mechanism_config,
-        performance_flags=perf,
-        loss_fn=self.loss_fn,
-        optimizer=self.optimizer,
-    )
+    if self.minibatch_size is None:
+      trainer = training.DPTrainer(
+          config=self.mechanism_config,
+          performance_flags=perf,
+          loss_fn=self.loss_fn,
+          optimizer=self.optimizer,
+      )
+      fit = trainer.fit
+    else:
+      trainer = experimental_training.DPTrainer(
+          config=self.mechanism_config,
+          performance_flags=perf,
+          loss_fn=self.loss_fn,
+          optimizer=self.optimizer,
+          minibatch_size=self.minibatch_size,
+      )
+      fit = functools.partial(trainer.fit, bucket_ids=bucket_ids)
     callback = callbacks.DefaultCallbackFn(
         self.log_every,
         metrics_callback_fn,
@@ -303,7 +407,7 @@ class DPTrainer(api.CalibratedMechanism):
         # Additional callback, called on each step:
         callback=callback,
     ) as (initial_state, step_callback):
-      state = trainer.fit(data, initial_state, callback=step_callback)
+      state = fit(data, initial_state, callback=step_callback)
 
     # Restore init_params leaf dtypes (e.g. bfloat16) from float32 master params
     # before canary auditing and returning TrainingResult.

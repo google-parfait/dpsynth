@@ -29,6 +29,7 @@ from dpsynth.training._sft import DPFineTunerConfig
 from dpsynth.training._sft import FineTuneResult
 from dpsynth.training._tabular_transformer import TabularTransformer
 from dpsynth.training._tabular_transformer import TabularTransformerConfig
+from dpsynth.training._trainer import bucket_dataset
 from dpsynth.training._trainer import DPTrainer
 from dpsynth.training._trainer import DPTrainerConfig
 from dpsynth.training._trainer import TrainingResult
@@ -47,6 +48,7 @@ __all__ = [
     'TabularTransformer',
     'TabularTransformerConfig',
     'TrainingResult',
+    'bucket_dataset',
     'denoised_adamw',
     'load_gemma_sequence_model',
     'make_mesh',

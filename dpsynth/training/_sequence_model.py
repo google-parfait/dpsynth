@@ -80,6 +80,7 @@ class SequenceModel:
       prng: jax.Array,
       *,
       loss_normalization: LossNormalization = 'per_example_tokens',
+      max_seq_length: int | None = None,
   ) -> tuple[jax.Array, dict[str, jax.Array]]:
     """Cross-entropy next-token-prediction loss compatible with ``DPTrainer``.
 
@@ -95,6 +96,8 @@ class SequenceModel:
         clipping every loss-bearing token has equal weight, as in non-private
         training; losses and gradients then shrink with the example's fraction
         of loss-bearing tokens, so a smaller clipping norm may be appropriate.
+      max_seq_length: Optional fixed length for ``'sequence_length'``
+        normalization (defaults to the batch's padded sequence length).
 
     Returns:
       ``(loss, aux)`` where ``aux`` contains ``'loss'``.
@@ -112,8 +115,10 @@ class SequenceModel:
           logits, targets
       )
     mask = loss_mask[:, 1:]
-    num_tokens = mask.size
     if loss_normalization == 'per_example_tokens':
       num_tokens = jnp.maximum(jnp.sum(mask), 1.0)
+    else:
+      length = mask.shape[1] if max_seq_length is None else max_seq_length - 1
+      num_tokens = mask.shape[0] * length
     loss = jnp.sum(pt_losses * mask) / num_tokens
     return loss, {'loss': loss}
