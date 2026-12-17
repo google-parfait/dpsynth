@@ -29,15 +29,15 @@ into three layers:
 
 ----
 
-Domain Specification (``dpsynth.domain``)
-==========================================
+Domain Specification (``dpsynth``)
+==================================
 
-.. currentmodule:: dpsynth.domain
+.. currentmodule:: dpsynth
 
 The ``domain`` module provides dataclasses for describing the schema of a
 tabular dataset.  Each column is represented by one of the attribute types
-below.  Pass a mapping of column names to attribute objects as the ``domains``
-argument to :class:`~dpsynth.TabularConfig`.
+below.  Pass a mapping of column names to attribute objects as the ``schema``
+argument to :func:`~dpsynth.calibrate`.
 
 .. autosummary::
    :toctree: _autosummary
@@ -51,15 +51,15 @@ argument to :class:`~dpsynth.TabularConfig`.
 
 ----
 
-Cross-Attribute Constraints (``dpsynth.constraints``)
-======================================================
+Cross-Attribute Constraints (``dpsynth``)
+=========================================
 
-.. currentmodule:: dpsynth.constraints
+.. currentmodule:: dpsynth
 
 The ``constraints`` module lets you express known relationships between columns
 so that the synthetic data honours them.  Pass a list of
-:class:`~dpsynth.constraints.Constraint` objects as
-``cross_attribute_constraints`` to :class:`~dpsynth.TabularConfig`.
+:class:`~dpsynth.Constraint` objects as
+``constraints`` to :class:`~dpsynth.Schema`.
 
 .. autosummary::
    :toctree: _autosummary
@@ -70,10 +70,10 @@ so that the synthetic data honours them.  Pass a list of
 
 ----
 
-Mechanism Abstractions (``dpsynth.api``)
-=========================================
+Mechanism Abstractions (``dpsynth``)
+====================================
 
-.. currentmodule:: dpsynth.api
+.. currentmodule:: dpsynth
 
 These abstract base classes define the three-phase *construct → calibrate → run*
 protocol shared by all DPSynth mechanisms.
@@ -85,6 +85,32 @@ protocol shared by all DPSynth mechanisms.
 
    MechanismConfig
    CalibratedMechanism
+
+----
+
+Privacy Calibration & Reporting (``dpsynth``)
+=============================================
+
+.. currentmodule:: dpsynth
+
+Top-level utilities for calibrating a :class:`~dpsynth.MechanismConfig` to
+a target ``(epsilon, delta)``-DP guarantee and summarizing the resulting
+privacy profile across evaluation points.
+
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   calibrate
+
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+   :template: autosummary/class.rst
+
+   PrivacyReport
+   AuditReport
+   TradeOffCurve
 
 ----
 
@@ -102,13 +128,15 @@ The primary entry point for generating differentially private synthetic data fro
 
    TabularConfig
    TabularMechanism
+   DataGenerationResult
+   TabularCodec
 
 ----
 
-Discrete Mechanisms (``dpsynth.discrete_mechanisms``)
-======================================================
+Discrete Mechanisms (``dpsynth``)
+=================================
 
-.. currentmodule:: dpsynth.discrete_mechanisms
+.. currentmodule:: dpsynth
 
 Discrete mechanisms operate on pre-discretized integer datasets
 (:class:`mbi.Dataset`).  :class:`~dpsynth.TabularConfig` applies them internally
@@ -120,7 +148,7 @@ Mechanism Configs
 
 Each config class corresponds to a published DP synthesis algorithm.  Pass one
 as the ``discrete_mechanism`` argument to :class:`~dpsynth.TabularConfig`,
-or use :class:`~dpsynth.discrete_mechanisms.DiscreteConfig` to add one-way
+or use :class:`~dpsynth.DiscreteConfig` to add one-way
 marginal measurement and domain compression.
 
 .. autosummary::
