@@ -118,7 +118,7 @@ api_reference
 
 specifying_domains
 processing_lifecycle
-scalable_pipeline_api
+scalable_beam_api
 ```
 
 ```{toctree}
