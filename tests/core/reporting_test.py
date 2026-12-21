@@ -43,6 +43,8 @@ class ReportingTest(parameterized.TestCase):
         dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
     )
     self.assertEqual(self.report.neighboring_relation, 'ADD_OR_REMOVE_ONE')
+    self.assertIsNone(self.report.privacy_unit)
+    self.assertEqual(self.report.group_size, 1)
     self.assertLen(
         self.report.epsilon_deltas, len(reporting.DEFAULT_TARGET_DELTAS)
     )
@@ -154,6 +156,96 @@ class ReportingTest(parameterized.TestCase):
     yaml_str = dpsynth.to_yaml(self.report)
     loaded = dpsynth.from_yaml(yaml_str)
     self.assertEqual(loaded, self.report)
+
+  def test_from_dp_event_stores_and_roundtrips_metadata(self):
+    report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=4.0),
+        target_deltas=1e-5,
+        value_discretization_interval=0.1,
+        neighboring_relation=dp_accounting.NeighboringRelation.REPLACE_ONE,
+        privacy_unit='user',
+        group_size=2,
+    )
+    self.assertEqual(report.neighboring_relation, 'REPLACE_ONE')
+    self.assertEqual(report.privacy_unit, 'user')
+    self.assertEqual(report.group_size, 2)
+    self.assertEqual(dpsynth.from_yaml(dpsynth.to_yaml(report)), report)
+
+  def test_from_dp_event_replace_one_matches_half_sigma_add_remove(self):
+    replace_report = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+        neighboring_relation=dp_accounting.NeighboringRelation.REPLACE_ONE,
+    )
+    half_sigma_add_remove = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=1.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+    )
+    self.assertAlmostEqual(
+        replace_report.epsilon_deltas[0][0],
+        half_sigma_add_remove.epsilon_deltas[0][0],
+        delta=1e-2,
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='wor_replace_one',
+          event=dp_accounting.SampledWithoutReplacementDpEvent(
+              source_dataset_size=1000,
+              sample_size=10,
+              event=dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+          ),
+          neighboring_relation=dp_accounting.NeighboringRelation.REPLACE_ONE,
+      ),
+      dict(
+          testcase_name='tree_replace_special',
+          event=dp_accounting.SingleEpochTreeAggregationDpEvent(
+              noise_multiplier=2.0, step_counts=16
+          ),
+          neighboring_relation=(
+              dp_accounting.NeighboringRelation.REPLACE_SPECIAL
+          ),
+      ),
+  )
+  def test_from_dp_event_non_default_relation_computes_finite_epsilon(
+      self, event, neighboring_relation
+  ):
+    report = reporting.PrivacyReport.from_dp_event(
+        event,
+        target_deltas=1e-5,
+        value_discretization_interval=0.1,
+        neighboring_relation=neighboring_relation,
+    )
+    self.assertEqual(report.neighboring_relation, neighboring_relation.name)
+    self.assertLess(report.epsilon_deltas[0][0], float('inf'))
+
+  def test_from_dp_event_group_size_lifts_dp_event_and_epsilons(self):
+    grouped = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=4.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+        group_size=2,
+    )
+    direct = reporting.PrivacyReport.from_dp_event(
+        dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+        target_deltas=1e-5,
+        value_discretization_interval=1e-2,
+    )
+    self.assertEqual(grouped.dp_event, direct.dp_event)
+    self.assertAlmostEqual(
+        grouped.epsilon_deltas[0][0], direct.epsilon_deltas[0][0], delta=1e-5
+    )
+
+  @parameterized.parameters(0, -1)
+  def test_from_dp_event_invalid_group_size_raises(self, group_size):
+    with self.assertRaises(ValueError):
+      reporting.PrivacyReport.from_dp_event(
+          dp_accounting.GaussianDpEvent(noise_multiplier=2.0),
+          target_deltas=1e-5,
+          group_size=group_size,
+      )
 
   def test_public_reexport(self):
     self.assertIs(dpsynth.PrivacyReport, reporting.PrivacyReport)

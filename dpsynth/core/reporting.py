@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from absl import logging
 import dp_accounting
+from dpsynth.core import _calibration
 import numpy as np
 
 # Guarded by TYPE_CHECKING so jax_privacy remains an optional dependency.
@@ -65,8 +66,9 @@ class PrivacyReport:
   gdp_estimate: float | None = None
   trade_off_curve: TradeOffCurve | None = None
   notes: str | None = None
-  # All mechanisms in dpsynth assume the ADD_OR_REMOVE_ONE neighboring relation.
   neighboring_relation: str = 'ADD_OR_REMOVE_ONE'
+  privacy_unit: str | None = None
+  group_size: int = 1
 
   @classmethod
   def from_dp_event(
@@ -77,6 +79,11 @@ class PrivacyReport:
       target_false_positive_rates: Sequence[float] | None = DEFAULT_TARGET_FPRS,
       orders: Sequence[float] | None = None,
       value_discretization_interval: float | None = None,
+      neighboring_relation: dp_accounting.NeighboringRelation = (
+          dp_accounting.NeighboringRelation.ADD_OR_REMOVE_ONE
+      ),
+      privacy_unit: str | None = None,
+      group_size: int = 1,
       notes: str | None = None,
   ) -> 'PrivacyReport':
     """Computes a PrivacyReport from a DpEvent.
@@ -103,6 +110,11 @@ class PrivacyReport:
       orders: Optional Renyi differential privacy orders for RdpAccountant.
       value_discretization_interval: Optional discretization interval for
         PLDAccountant.
+      neighboring_relation: Neighboring relation assumed by the accountants.
+      privacy_unit: Optional human-readable privacy unit label (e.g.
+        ``'user'``).
+      group_size: Positive bound on base units per group (lifts ``event`` if >
+        1).
       notes: Optional string capturing custom notes or non-DP disclosures about
         the privacy guarantee.
 
@@ -115,20 +127,26 @@ class PrivacyReport:
 
     assert all(0 < d <= 1 for d in target_deltas), 'target_deltas not in (0, 1]'
 
-    if orders is not None:
-      rdp_acc = functools.partial(
-          dp_accounting.rdp.RdpAccountant, orders=orders
-      )
-    else:
-      rdp_acc = dp_accounting.rdp.RdpAccountant
+    if group_size < 1:
+      raise ValueError(f'group_size must be >= 1, got {group_size}.')
+    if group_size > 1:
+      event = _calibration.with_group_size(event, group_size)
 
+    rdp_acc = functools.partial(
+        dp_accounting.rdp.RdpAccountant,
+        neighboring_relation=neighboring_relation,
+    )
+    if orders is not None:
+      rdp_acc = functools.partial(rdp_acc, orders=orders)
+
+    pld_acc = functools.partial(
+        dp_accounting.pld.PLDAccountant,
+        neighboring_relation=neighboring_relation,
+    )
     if value_discretization_interval is not None:
       pld_acc = functools.partial(
-          dp_accounting.pld.PLDAccountant,
-          value_discretization_interval=value_discretization_interval,
+          pld_acc, value_discretization_interval=value_discretization_interval
       )
-    else:
-      pld_acc = dp_accounting.pld.PLDAccountant
 
     rdp_epsilons = _get_epsilons(event, rdp_acc, target_deltas)
     pld_epsilons = _get_epsilons(event, pld_acc, target_deltas)
@@ -158,6 +176,9 @@ class PrivacyReport:
         gdp_estimate=float(gdp_estimate) if gdp_estimate is not None else None,
         trade_off_curve=trade_off_curve,
         notes=notes,
+        neighboring_relation=neighboring_relation.name,
+        privacy_unit=privacy_unit,
+        group_size=group_size,
     )
 
 
