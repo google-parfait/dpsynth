@@ -127,7 +127,7 @@ def _tokenize_by_length(example):
 
 
 def _bucketed_fine_tuner(**kwargs):
-  """Returns a ``DPFineTuner`` with sequence length buckets 4 and 8."""
+  """Returns a ``DPFineTuner`` with default bucket lengths 4 and 8."""
   config = execution_plan.BandMFConfig.default(
       num_bands=1,
       iterations=3,
@@ -144,8 +144,7 @@ def _bucketed_fine_tuner(**kwargs):
   )
 
 
-# Token lengths 3, 4, 4, 3, 7, 11, 5, 4 fall into buckets 0, 0, 0, 0, 1, 1, 1, 0
-# (the length-11 example is truncated to max_seq_length).
+# Token lengths before truncation: 3, 4, 4, 3, 7, 11, 5, 4.
 _BUCKETED_EXAMPLES = [('p', str(n)) for n in (1, 2, 2, 1, 5, 9, 3, 2)]
 
 
@@ -702,22 +701,32 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertAlmostEqual(result.auditor.attack_auroc(), 1.0, places=5)
 
   @parameterized.named_parameters(
-      ('per_example_tokens_int_minibatch', 'per_example_tokens', 4, False),
       (
-          'sequence_length_per_bucket_map_dataset',
+          'per_example_tokens_int_minibatch',
+          'per_example_tokens',
+          4,
+          False,
+          False,
+      ),
+      (
+          'sequence_length_per_bucket_map_dataset_precompile',
           'sequence_length',
-          (4, 2),
+          (4, 2, 1),
+          True,
           True,
       ),
   )
   def test_seq_length_buckets_match_unbucketed(
-      self, loss_normalization, minibatch_size, use_map_dataset
+      self, loss_normalization, minibatch_size, use_map_dataset, precompile
   ):
     bucketed = _bucketed_fine_tuner(
-        loss_normalization=loss_normalization, minibatch_size=minibatch_size
+        seq_length_buckets=(4, 6, 8),
+        loss_normalization=loss_normalization,
+        minibatch_size=minibatch_size,
+        precompile=precompile,
     )
     unbucketed = dataclasses.replace(
-        bucketed, seq_length_buckets=None, minibatch_size=None
+        bucketed, seq_length_buckets=None, minibatch_size=None, precompile=False
     )
     data = (
         grain.MapDataset.source(_BUCKETED_EXAMPLES)
@@ -729,7 +738,14 @@ class DPFineTunerTest(parameterized.TestCase):
     fit_calls = []
 
     def fit_spy(trainer, dataset, *args, **kwargs):
-      fit_calls.append((dataset, kwargs['bucket_ids']))
+      self.assertLen(mock_tok.call_args_list, len(canaries))
+      fit_calls.append((
+          dataset,
+          trainer.bucket_examples,
+          kwargs['bucket_ids'],
+          kwargs['bucket_fn'],
+          kwargs['precompile'],
+      ))
       return orig_fit(trainer, dataset, *args, **kwargs)
 
     results = []
@@ -739,7 +755,7 @@ class DPFineTunerTest(parameterized.TestCase):
           mock.patch.object(model, 'load_gemma', return_value=tiny_model),
           mock.patch.object(
               model, 'tokenize_example', side_effect=_tokenize_by_length
-          ),
+          ) as mock_tok,
           mock.patch.object(
               experimental_training.DPTrainer,
               'fit',
@@ -751,12 +767,21 @@ class DPFineTunerTest(parameterized.TestCase):
       results.append(result)
 
     self.assertLen(fit_calls, 1)
-    dataset, bucket_ids = fit_calls[0]
+    dataset, bucket_examples, bucket_ids, bucket_fn, got_precompile = fit_calls[
+        0
+    ]
+    self.assertIsNone(bucket_ids)
+    self.assertIsNotNone(bucket_fn)
+    self.assertEqual(got_precompile, precompile)
     self.assertSequenceEqual(
-        bucket_ids.tolist(), [0, 0, 0, 0, 1, 1, 1, 0, 1, 1]
+        [ex['input_tokens'].shape for ex in bucket_examples], [(4,), (6,), (8,)]
+    )
+    self.assertSequenceEqual(
+        [bucket_fn(dataset[i]) for i in range(10)],
+        [0, 0, 0, 0, 2, 2, 1, 0, 2, 2],
     )
     padded_lengths = [len(dataset[i]['input_tokens']) for i in range(10)]
-    self.assertSequenceEqual(padded_lengths, [4, 4, 4, 4, 8, 8, 8, 4, 8, 8])
+    self.assertSequenceEqual(padded_lengths, [4, 4, 4, 4, 8, 8, 6, 4, 8, 8])
     assert results[0].auditor is not None and results[1].auditor is not None
     self.assertEqual(results[1].auditor.num_canaries, (2, 2))
     self.assertAlmostEqual(
@@ -780,6 +805,15 @@ class DPFineTunerTest(parameterized.TestCase):
       ('not_ending_at_max', {'seq_length_buckets': (2, 4)}, 'must increase'),
       ('not_increasing', {'seq_length_buckets': (8, 4, 8)}, 'must increase'),
       ('size_count', {'minibatch_size': (4, 2, 1)}, 'one size per bucket'),
+      (
+          'precompile_no_minibatch',
+          {
+              'seq_length_buckets': None,
+              'minibatch_size': None,
+              'precompile': True,
+          },
+          'precompile requires minibatch_size',
+      ),
   )
   def test_seq_length_buckets_validation(self, kwargs, error_regex):
     with self.assertRaisesRegex(ValueError, error_regex):
@@ -812,6 +846,7 @@ class DPFineTunerTest(parameterized.TestCase):
         loss_normalization='sequence_length',
         seq_length_buckets=(256, 512),
         minibatch_size=(8, 4),
+        precompile=True,
     )
     restored = serialize.from_yaml(
         serialize.to_yaml(config), dp_sft.DPFineTunerConfig
@@ -824,9 +859,11 @@ class DPFineTunerTest(parameterized.TestCase):
     self.assertEqual(restored.loss_normalization, 'sequence_length')
     self.assertSequenceEqual(restored.seq_length_buckets, (256, 512))
     self.assertSequenceEqual(restored.minibatch_size, (8, 4))
+    self.assertTrue(restored.precompile)
     mechanism = restored.configure(budget=0.5)
     self.assertSequenceEqual(mechanism.seq_length_buckets, (256, 512))
     self.assertSequenceEqual(mechanism.minibatch_size, (8, 4))
+    self.assertTrue(mechanism.precompile)
 
   def test_pad_and_truncate(self):
     rng = np.random.default_rng(42)

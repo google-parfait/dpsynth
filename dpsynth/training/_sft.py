@@ -32,6 +32,7 @@ Example usage::
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Callable, Sequence
 import dataclasses
 import functools
@@ -126,6 +127,9 @@ class DPFineTunerConfig(api.MechanismConfig):
       calibrated mechanism returned by ``configure`` or ``dpsynth.calibrate``.
     microbatch_size: Physical microbatch size for per-example gradient clipping.
     minibatch_size: Optional minibatch size (or one per bucket).
+    precompile: Whether the minibatched trainer AOT-compiles every known bucket
+      before step 0 (requires ``minibatch_size``; without it, the default
+      trainer already precompiles in the background).
     log_every: Optional step interval for logging un-noised training metrics.
     checkpoint_every: Step interval for saving mid-training Orbax checkpoints.
     canary_repeats: Held-in canary repetitions for empirical group privacy.
@@ -143,6 +147,7 @@ class DPFineTunerConfig(api.MechanismConfig):
   learning_rate: float = 1e-3
   microbatch_size: int | None = None
   minibatch_size: int | Sequence[int] | None = None
+  precompile: bool = False
   log_every: int | None = None
   checkpoint_every: int = 500
   canary_repeats: int = 1
@@ -159,6 +164,8 @@ class DPFineTunerConfig(api.MechanismConfig):
       )
     elif isinstance(self.minibatch_size, Sequence):
       raise ValueError('Sequence minibatch_size requires seq_length_buckets.')
+    if self.precompile and self.minibatch_size is None:
+      raise ValueError('precompile requires minibatch_size.')
 
   def configure(self, _=None, *, budget, delta=0.0) -> DPFineTuner:
     """Returns a copy with noise_multiplier calibrated to the zCDP budget.
@@ -208,6 +215,7 @@ class DPFineTunerConfig(api.MechanismConfig):
         loss_normalization=self.loss_normalization,
         microbatch_size=self.microbatch_size,
         minibatch_size=self.minibatch_size,
+        precompile=self.precompile,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
         canary_repeats=self.canary_repeats,
@@ -229,6 +237,7 @@ class DPFineTuner(api.CalibratedMechanism):
   loss_normalization: _sequence_model.LossNormalization = 'per_example_tokens'
   microbatch_size: int | None = None
   minibatch_size: int | Sequence[int] | None = None
+  precompile: bool = False
   log_every: int | None = None
   checkpoint_every: int = 500
   canary_repeats: int = 1
@@ -246,6 +255,8 @@ class DPFineTuner(api.CalibratedMechanism):
       )
     elif isinstance(self.minibatch_size, Sequence):
       raise ValueError('Sequence minibatch_size requires seq_length_buckets.')
+    if self.precompile and self.minibatch_size is None:
+      raise ValueError('precompile requires minibatch_size.')
 
   @property
   def dp_event(self) -> dp_accounting.DpEvent:
@@ -303,7 +314,8 @@ class DPFineTuner(api.CalibratedMechanism):
         _tokenize_examples(canaries, tok_fn, pad_fn) if canaries else None
     )
 
-    bucket_ids = None
+    bucket_fn = None
+    bucket_examples = None
     if self.seq_length_buckets is None:
       if isinstance(data, grain.MapDataset):
         dataset = data.map(tok_fn).map(pad_fn)
@@ -312,12 +324,21 @@ class DPFineTuner(api.CalibratedMechanism):
     else:
       if not isinstance(data, grain.MapDataset):
         data = grain.MapDataset.source(data)
-      dataset, bucket_ids = dp_trainer.bucket_dataset(
-          data.map(tok_fn),
-          self.seq_length_buckets,
-          length_fn=lambda ex: len(ex['input_tokens']),
-          pad_fn=_sequence_model.pad_and_truncate,
-          cache_name='token_lengths',
+      buckets = tuple(self.seq_length_buckets)
+
+      def pad_to_bucket(example):
+        length = min(len(example['input_tokens']), buckets[-1])
+        target = buckets[bisect.bisect_left(buckets, length)]
+        return _sequence_model.pad_and_truncate(example, target)
+
+      dataset = data.map(tok_fn).map(pad_to_bucket)
+      bucket_fn = lambda ex: buckets.index(len(ex['input_tokens']))
+      bucket_examples = tuple(
+          {
+              'input_tokens': jax.ShapeDtypeStruct((b,), np.int32),
+              'loss_mask': jax.ShapeDtypeStruct((b,), np.int32),
+          }
+          for b in buckets
       )
 
     trainable_params = seq_model.params
@@ -334,9 +355,6 @@ class DPFineTuner(api.CalibratedMechanism):
           microbatch_size=self.microbatch_size,
       )
 
-    minibatch_size = self.minibatch_size
-    if isinstance(minibatch_size, int) and self.seq_length_buckets is not None:
-      minibatch_size = (minibatch_size,) * len(self.seq_length_buckets)
     trainer = dp_trainer.DPTrainer(
         init_params=trainable_params,
         loss_fn=functools.partial(
@@ -349,7 +367,8 @@ class DPFineTuner(api.CalibratedMechanism):
         mechanism_config=self.mechanism_config,
         optimizer=self.optimizer,
         performance_flags=perf,
-        minibatch_size=minibatch_size,
+        minibatch_size=self.minibatch_size,
+        precompile=self.precompile,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
         canary_repeats=self.canary_repeats,
@@ -360,7 +379,8 @@ class DPFineTuner(api.CalibratedMechanism):
         dataset,
         metrics_callback_fn=metrics_callback_fn,
         canaries=canary_data,
-        bucket_ids=bucket_ids,
+        bucket_fn=bucket_fn,
+        bucket_examples=bucket_examples,
     )
 
     trained_model = dataclasses.replace(seq_model, params=state.params)

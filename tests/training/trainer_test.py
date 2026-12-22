@@ -84,6 +84,10 @@ class DPTrainerTest(parameterized.TestCase):
       dataclasses.replace(config, log_every=3, checkpoint_every=10)
     with self.assertRaises(ValueError):
       dataclasses.replace(config, canary_repeats=0)
+    with self.assertRaisesRegex(ValueError, 'precompile requires minibatch'):
+      dataclasses.replace(config, precompile=True)
+    precompiled = dataclasses.replace(config, minibatch_size=4, precompile=True)
+    self.assertTrue(precompiled.configure(budget=1.0).precompile)
 
   def test_calibrate_sets_noise_multiplier(self):
     params, loss_fn = _dummy_params_and_loss()
@@ -105,6 +109,8 @@ class DPTrainerTest(parameterized.TestCase):
       dataclasses.replace(trainer, canary_repeats=0)
     with self.assertRaisesRegex(ValueError, 'noise_multiplier is not set'):
       dataclasses.replace(trainer, mechanism_config=self.dpsgd_config)
+    with self.assertRaisesRegex(ValueError, 'precompile requires minibatch'):
+      dataclasses.replace(trainer, precompile=True)
 
   def test_nnx_split_merge_round_trip(self):
     """Demonstrates the NNX split/merge pattern for LoRA fine-tuning."""
@@ -254,6 +260,21 @@ class DPTrainerTest(parameterized.TestCase):
     canaries = {'x': jnp.zeros((2, 4, 4))}
     with self.assertRaisesRegex(ValueError, 'requires minibatch_size'):
       config(np.random.default_rng(0), data, bucket_ids=bucket_ids)
+    with self.assertRaisesRegex(ValueError, 'requires minibatch_size'):
+      config(np.random.default_rng(0), data, bucket_fn=lambda _: 0)
+    with self.assertRaisesRegex(ValueError, 'requires minibatch_size'):
+      config(
+          np.random.default_rng(0),
+          data,
+          bucket_examples=({'x': jax.ShapeDtypeStruct((4, 4), np.float32)},),
+      )
+    with self.assertRaisesRegex(ValueError, 'at most one'):
+      dataclasses.replace(config, minibatch_size=2)(
+          np.random.default_rng(0),
+          data,
+          bucket_ids=bucket_ids,
+          bucket_fn=lambda _: 0,
+      )
     with self.assertRaisesRegex(ValueError, 'requires bucket_ids'):
       dataclasses.replace(config, minibatch_size=(2, 2))(
           np.random.default_rng(0), data
@@ -265,6 +286,46 @@ class DPTrainerTest(parameterized.TestCase):
           canaries=canaries,
           bucket_ids=bucket_ids,
       )
+
+  def test_bucket_fn_with_canaries(self):
+    def loss_fn(params, batch, prng):
+      del prng
+      w = params['w'][: batch['x'].shape[-1]]
+      return jnp.mean((batch['x'] - w) ** 2), {}
+
+    config = jax_privacy.execution_plan.BandMFConfig.default(
+        num_bands=1,
+        iterations=20,
+        expected_participations=10,
+        l2_clip_norm=1.0,
+        noise_multiplier=0.0,
+    )
+    trainer = dp_trainer.DPTrainer(
+        init_params={'w': jnp.zeros(8)},
+        loss_fn=loss_fn,
+        mechanism_config=config,
+        optimizer=optax.sgd(0.1),
+        minibatch_size=(4, 2),
+        precompile=True,
+    )
+    short = [{'x': np.zeros(4, dtype=np.float32)}] * 4
+    long = [{'x': np.zeros(8, dtype=np.float32)}] * 4
+    data = grain.MapDataset.source(short + long)
+    bucket_examples = (
+        {'x': jax.ShapeDtypeStruct((4,), np.float32)},
+        {'x': jax.ShapeDtypeStruct((8,), np.float32)},
+    )
+    result = trainer(
+        np.random.default_rng(0),
+        data,
+        canaries={'x': jnp.eye(4, 8)},
+        bucket_fn=lambda ex: 0 if len(ex['x']) == 4 else 1,
+        bucket_examples=bucket_examples,
+    )
+    assert result.auditor is not None
+    self.assertEqual(result.auditor.num_canaries, (2, 2))
+    # Dropping the held-in canaries leaves only zeros, so all scores would tie.
+    self.assertAlmostEqual(result.auditor.attack_auroc(), 1.0, places=5)
 
   def test_bucket_dataset_scans_and_caches_per_host(self):
     # Lengths 3, 4, 4, 3, 7, 11, 5, 4 -> buckets 0, 0, 0, 0, 1, 1, 1, 0.

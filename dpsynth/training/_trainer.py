@@ -206,6 +206,9 @@ class DPTrainerConfig(api.MechanismConfig):
       calibrated mechanism returned by ``configure`` or ``dpsynth.calibrate``.
     microbatch_size: Physical microbatch size for per-example gradient clipping.
     minibatch_size: Optional minibatch size (or one per bucket).
+    precompile: Whether the minibatched trainer AOT-compiles every known bucket
+      before step 0 (requires ``minibatch_size``; without it, the default
+      trainer already precompiles in the background).
     log_every: Optional step interval for logging un-noised training metrics.
     checkpoint_every: Step interval for saving mid-training Orbax checkpoints.
     canary_repeats: Held-in canary repetitions for empirical group privacy.
@@ -220,6 +223,7 @@ class DPTrainerConfig(api.MechanismConfig):
   learning_rate: float = 1e-3
   microbatch_size: int | None = None
   minibatch_size: int | Sequence[int] | None = None
+  precompile: bool = False
   log_every: int | None = None
   checkpoint_every: int = 100
   canary_repeats: int = 1
@@ -229,6 +233,8 @@ class DPTrainerConfig(api.MechanismConfig):
       raise ValueError('checkpoint_every must be a multiple of log_every.')
     if self.canary_repeats < 1:
       raise ValueError('canary_repeats must be >= 1.')
+    if self.precompile and self.minibatch_size is None:
+      raise ValueError('precompile requires minibatch_size.')
 
   def configure(self, _=None, *, budget, delta=0.0) -> DPTrainer:
     """Returns a ``DPTrainer`` with noise calibrated to the zCDP budget.
@@ -263,6 +269,7 @@ class DPTrainerConfig(api.MechanismConfig):
         optimizer=_optimizers.denoised_adamw(self.learning_rate),
         performance_flags=perf,
         minibatch_size=self.minibatch_size,
+        precompile=self.precompile,
         log_every=self.log_every,
         checkpoint_every=self.checkpoint_every,
         canary_repeats=self.canary_repeats,
@@ -282,6 +289,7 @@ class DPTrainer(api.CalibratedMechanism):
   )
   performance_flags: execution_plan.PerformanceFlags | None = None
   minibatch_size: int | Sequence[int] | None = None
+  precompile: bool = False
   log_every: int | None = None
   checkpoint_every: int = 100
   canary_repeats: int = 1
@@ -293,6 +301,8 @@ class DPTrainer(api.CalibratedMechanism):
       raise ValueError('canary_repeats must be >= 1.')
     if getattr(self.mechanism_config, 'noise_multiplier', 0.0) is None:
       raise ValueError('noise_multiplier is not set on mechanism_config.')
+    if self.precompile and self.minibatch_size is None:
+      raise ValueError('precompile requires minibatch_size.')
 
   @property
   def dp_event(self) -> dp_accounting.DpEvent:
@@ -307,6 +317,8 @@ class DPTrainer(api.CalibratedMechanism):
       metrics_callback_fn: callbacks.MetricsCallbackFn | None = None,
       canaries: optax.ArrayTree | None = None,
       bucket_ids: np.typing.ArrayLike | None = None,
+      bucket_fn: Callable[[typing.Any], int] | None = None,
+      bucket_examples: Sequence[typing.Any] | None = None,
   ) -> TrainingResult:
     """Runs DP-SGD training on the given dataset.
 
@@ -328,21 +340,29 @@ class DPTrainer(api.CalibratedMechanism):
         ``TrainingResult.auditor``.
       bucket_ids: Optional per-example bucket IDs (requires ``minibatch_size``),
         grouping each step's examples by bucket.
+      bucket_fn: Optional per-example callable returning a bucket ID on the fly
+        (requires ``minibatch_size``; mutually exclusive with ``bucket_ids``).
+        Also called on held-in ``canaries``.
+      bucket_examples: Optional per-bucket padding templates (one single-example
+        PyTree or ``jax.ShapeDtypeStruct`` per bucket; requires
+        ``minibatch_size``). With ``bucket_fn``, ``precompile`` only covers
+        every bucket when these are given.
 
     Returns:
       A ``TrainingResult`` containing the trained parameters and optional
       canary score auditor.
     """
     canary_bucket = None
+    if self.minibatch_size is None:
+      if any(x is not None for x in (bucket_ids, bucket_fn, bucket_examples)):
+        raise ValueError('Bucketing requires minibatch_size.')
+    elif bucket_ids is not None and canaries is not None:
+      if isinstance(self.minibatch_size, int):
+        raise ValueError(
+            'canaries with bucket_ids requires per-bucket minibatch_size.'
+        )
+      canary_bucket = len(self.minibatch_size) - 1
     if bucket_ids is not None:
-      if self.minibatch_size is None:
-        raise ValueError('bucket_ids requires minibatch_size.')
-      if canaries is not None:
-        if isinstance(self.minibatch_size, int):
-          raise ValueError(
-              'canaries with bucket_ids requires per-bucket minibatch_size.'
-          )
-        canary_bucket = len(self.minibatch_size) - 1
       bucket_ids = np.asarray(bucket_ids)
     cfg = typing.cast(typing.Any, self.mechanism_config)
     d = dataclasses.asdict(cfg)
@@ -388,8 +408,14 @@ class DPTrainer(api.CalibratedMechanism):
           loss_fn=self.loss_fn,
           optimizer=self.optimizer,
           minibatch_size=self.minibatch_size,
+          bucket_examples=bucket_examples,
       )
-      fit = functools.partial(trainer.fit, bucket_ids=bucket_ids)
+      fit = functools.partial(
+          trainer.fit,
+          bucket_ids=bucket_ids,
+          bucket_fn=bucket_fn,
+          precompile=self.precompile,
+      )
     callback = callbacks.DefaultCallbackFn(
         self.log_every,
         metrics_callback_fn,
