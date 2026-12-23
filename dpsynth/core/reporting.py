@@ -19,7 +19,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 import dataclasses
 import functools
-from typing import TYPE_CHECKING, TypeAlias
+import math
+from typing import TYPE_CHECKING, TypeAlias, TypeVar
 
 from absl import logging
 import dp_accounting
@@ -33,8 +34,11 @@ if TYPE_CHECKING:
 FloatPair: TypeAlias = tuple[float, float]
 
 DEFAULT_TARGET_DELTAS = (1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3)
+DEFAULT_TARGET_EPSILONS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
 DEFAULT_TARGET_FPRS = (1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
 DEFAULT_AUDIT_FPRS = (0.01, 0.1)
+_AUROC_EPSILON_GRID_SIZE = 200
+_MAX_ENVELOPE_EPSILON = 50.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,8 +67,10 @@ class PrivacyReport:
 
   dp_event: dp_accounting.DpEvent
   epsilon_deltas: list[FloatPair]
+  delta_epsilons: list[FloatPair] | None = None
   gdp_estimate: float | None = None
   trade_off_curve: TradeOffCurve | None = None
+  rdp_profile: list[FloatPair] | None = None
   notes: str | None = None
   neighboring_relation: str = 'ADD_OR_REMOVE_ONE'
   privacy_unit: str | None = None
@@ -76,9 +82,11 @@ class PrivacyReport:
       event: dp_accounting.DpEvent,
       *,
       target_deltas: float | Sequence[float] = DEFAULT_TARGET_DELTAS,
+      target_epsilons: Sequence[float] | None = DEFAULT_TARGET_EPSILONS,
       target_false_positive_rates: Sequence[float] | None = DEFAULT_TARGET_FPRS,
       orders: Sequence[float] | None = None,
       value_discretization_interval: float | None = None,
+      include_rdp_profile: bool = False,
       neighboring_relation: dp_accounting.NeighboringRelation = (
           dp_accounting.NeighboringRelation.ADD_OR_REMOVE_ONE
       ),
@@ -89,9 +97,11 @@ class PrivacyReport:
     """Computes a PrivacyReport from a DpEvent.
 
     Evaluates privacy guarantees across multiple evaluation points taking the
-    tightest (minimum) epsilon across supported accountants (PLD and RDP).
-    Computes the Gaussian Differential Privacy (GDP) parameter estimate and
-    hypothesis testing trade-off curve (TPR vs. FPR) via PLD when supported.
+    tightest (minimum) epsilon across supported accountants (PLD and RDP), as
+    well as optional delta(epsilon) points and Renyi DP profile values.
+    Computes the Gaussian Differential Privacy (GDP) parameter estimate,
+    hypothesis testing trade-off curve (TPR vs. FPR), and a theoretical upper
+    bound on AUROC.
 
     Example:
       >>> event = dp_accounting.GaussianDpEvent(noise_multiplier=10.0)
@@ -105,11 +115,14 @@ class PrivacyReport:
     Args:
       event: The DpEvent to analyze.
       target_deltas: Evaluation delta(s) for (epsilon, delta)-DP.
+      target_epsilons: Optional epsilons for ``(delta, epsilon)`` profile pairs.
       target_false_positive_rates: Optional evaluation FPRs for hypothesis
         testing trade-off curve (TPR vs. FPR).
       orders: Optional Renyi differential privacy orders for RdpAccountant.
       value_discretization_interval: Optional discretization interval for
         PLDAccountant.
+      include_rdp_profile: If ``True``, include ``(order, rdp)`` pairs when
+        ``event`` has no nonzero approximate-DP delta.
       neighboring_relation: Neighboring relation assumed by the accountants.
       privacy_unit: Optional human-readable privacy unit label (e.g.
         ``'user'``).
@@ -126,6 +139,11 @@ class PrivacyReport:
       target_deltas = [float(target_deltas)]
 
     assert all(0 < d <= 1 for d in target_deltas), 'target_deltas not in (0, 1]'
+
+    parsed_epsilons: list[float] | None = None
+    if target_epsilons is not None:
+      parsed_epsilons = [float(e) for e in target_epsilons]
+      assert all(e >= 0 for e in parsed_epsilons), 'target_epsilons < 0'
 
     if group_size < 1:
       raise ValueError(f'group_size must be >= 1, got {group_size}.')
@@ -148,16 +166,27 @@ class PrivacyReport:
           pld_acc, value_discretization_interval=value_discretization_interval
       )
 
-    rdp_epsilons = _get_epsilons(event, rdp_acc, target_deltas)
-    pld_epsilons = _get_epsilons(event, pld_acc, target_deltas)
-    best_epsilons = [min(e) for e in zip(rdp_epsilons, pld_epsilons)]
+    rdp_accountant = _try_compose(rdp_acc, event)
+    pld_accountant = _try_compose(pld_acc, event)
 
-    try:
-      pld_accountant = pld_acc().compose(event)
-      gdp_estimate = pld_accountant.get_gdp_parameter_estimate()
-    except (dp_accounting.UnsupportedEventError, NotImplementedError):
-      pld_accountant = None
-      gdp_estimate = None
+    rdp_epsilons = _get_epsilons_from_accountant(rdp_accountant, target_deltas)
+    pld_epsilons = _get_epsilons_from_accountant(pld_accountant, target_deltas)
+    best_epsilons = [min(e) for e in zip(rdp_epsilons, pld_epsilons)]
+    epsilon_deltas = list(zip(best_epsilons, [float(d) for d in target_deltas]))
+
+    delta_epsilons: list[FloatPair] | None = None
+    if parsed_epsilons is not None:
+      rdp_deltas = _get_deltas_from_accountant(rdp_accountant, parsed_epsilons)
+      pld_deltas = _get_deltas_from_accountant(pld_accountant, parsed_epsilons)
+      best_deltas = [min(d) for d in zip(rdp_deltas, pld_deltas)]
+      delta_epsilons = list(zip(best_deltas, parsed_epsilons))
+
+    gdp_estimate: float | None = None
+    if pld_accountant is not None:
+      try:
+        gdp_estimate = float(pld_accountant.get_gdp_parameter_estimate())
+      except (dp_accounting.UnsupportedEventError, NotImplementedError):
+        gdp_estimate = None
 
     trade_off_curve = None
     if pld_accountant is not None and target_false_positive_rates is not None:
@@ -165,16 +194,33 @@ class PrivacyReport:
       assert all(0 <= f <= 1 for f in target_fprs), 'FPRs must be in [0, 1]'
       try:
         tprs = pld_accountant.get_true_positive_rates(np.asarray(target_fprs))
-        tpr_list = [float(t) for t in tprs]
-        trade_off_curve = TradeOffCurve(points=list(zip(tpr_list, target_fprs)))
+        tpr_list = [float(t) for t in np.atleast_1d(tprs)]
+        accs = [a for a in (pld_accountant, rdp_accountant) if a is not None]
+        auroc = _compute_auroc_upper_bound(accs, epsilon_deltas)
+        trade_off_curve = TradeOffCurve(
+            points=list(zip(tpr_list, target_fprs)),
+            auroc=auroc,
+        )
       except (dp_accounting.UnsupportedEventError, NotImplementedError):
         trade_off_curve = None
 
+    rdp_profile: list[FloatPair] | None = None
+    if include_rdp_profile and rdp_accountant is not None:
+      if _has_approximate_delta(event):
+        logging.warning('Skipping rdp_profile for event with nonzero delta.')
+      else:
+        rdp_profile = [
+            (float(o), float(r))
+            for o, r in zip(rdp_accountant.orders, rdp_accountant.rdp)
+        ]
+
     return cls(
         dp_event=event,
-        epsilon_deltas=list(zip(best_epsilons, target_deltas)),
-        gdp_estimate=float(gdp_estimate) if gdp_estimate is not None else None,
+        epsilon_deltas=epsilon_deltas,
+        delta_epsilons=delta_epsilons,
+        gdp_estimate=gdp_estimate,
         trade_off_curve=trade_off_curve,
+        rdp_profile=rdp_profile,
         notes=notes,
         neighboring_relation=neighboring_relation.name,
         privacy_unit=privacy_unit,
@@ -282,17 +328,135 @@ class AuditReport:
     )
 
 
-def _get_epsilons(
+_AccountantT = TypeVar('_AccountantT', bound=dp_accounting.PrivacyAccountant)
+
+
+def _try_compose(
+    make_accountant: Callable[[], _AccountantT],
     event: dp_accounting.DpEvent,
-    make_accountant: Callable[[], dp_accounting.PrivacyAccountant],
+) -> _AccountantT | None:
+  """Composes ``event`` into a fresh accountant, or returns ``None``."""
+  try:
+    return make_accountant().compose(event)
+  except (dp_accounting.UnsupportedEventError, NotImplementedError):
+    return None
+
+
+def _get_epsilons_from_accountant(
+    accountant: dp_accounting.PrivacyAccountant | None,
     target_deltas: Sequence[float],
 ) -> list[float]:
-  """Returns the epsilon values for the given deltas and accountant."""
+  """Returns epsilon values for ``target_deltas`` from a composed accountant."""
+  if accountant is None:
+    return [float('inf') for _ in target_deltas]
   try:
-    epsilons: list[float] = []
-    accountant = make_accountant().compose(event)
-    for delta in target_deltas:
-      epsilons.append(float(accountant.get_epsilon(delta)))
-    return epsilons
+    return [float(accountant.get_epsilon(d)) for d in target_deltas]
   except (dp_accounting.UnsupportedEventError, NotImplementedError):
     return [float('inf') for _ in target_deltas]
+
+
+def _get_deltas_from_accountant(
+    accountant: dp_accounting.PrivacyAccountant | None,
+    target_epsilons: Sequence[float],
+) -> list[float]:
+  """Returns delta values for ``target_epsilons`` from a composed accountant."""
+  if accountant is None:
+    return [1.0 for _ in target_epsilons]
+  try:
+    return [float(accountant.get_delta(e)) for e in target_epsilons]
+  except (dp_accounting.UnsupportedEventError, NotImplementedError):
+    return [1.0 for _ in target_epsilons]
+
+
+def _has_approximate_delta(event: dp_accounting.DpEvent) -> bool:
+  """Returns True if ``event`` contains an EpsilonDeltaDpEvent with delta>0."""
+  if isinstance(event, dp_accounting.dp_event.EpsilonDeltaDpEvent):
+    return event.delta > 0
+  if isinstance(
+      event,
+      (dp_accounting.ComposedDpEvent, dp_accounting.ParallelComposedDpEvent),
+  ):
+    return any(_has_approximate_delta(e) for e in event.events)
+  if isinstance(event, dp_accounting.SelfComposedDpEvent):
+    return event.count > 0 and _has_approximate_delta(event.event)
+  subevent = getattr(event, 'event', None)
+  if isinstance(subevent, dp_accounting.DpEvent):
+    return _has_approximate_delta(subevent)
+  return False
+
+
+def _integrate_lower_envelope(lines: Sequence[FloatPair]) -> float:
+  """Integrates the exact lower envelope min(a * x + b) on [0, 1]."""
+  # Exact piecewise-linear envelope of valid upper-bound lines avoids optimism.
+  sorted_lines = sorted(lines, key=lambda pair: (-pair[0], pair[1]))
+  hull_lines: list[FloatPair] = []
+  hull_xs: list[float] = []
+
+  for slope, intercept in sorted_lines:
+    if hull_lines and abs(slope - hull_lines[-1][0]) <= 1e-12 * max(
+        1.0, abs(hull_lines[-1][0])
+    ):
+      # Near-identical slope: drop to stay conservative (valid upper bound).
+      continue
+    while hull_lines:
+      prev_slope, prev_intercept = hull_lines[-1]
+      x_int = (intercept - prev_intercept) / (prev_slope - slope)
+      if x_int <= hull_xs[-1]:
+        hull_lines.pop()
+        hull_xs.pop()
+      else:
+        break
+    if not hull_lines:
+      hull_lines.append((slope, intercept))
+      hull_xs.append(0.0)
+    else:
+      prev_slope, prev_intercept = hull_lines[-1]
+      x_int = (intercept - prev_intercept) / (prev_slope - slope)
+      if x_int < 1.0:
+        hull_lines.append((slope, intercept))
+        hull_xs.append(x_int)
+
+  area = 0.0
+  for i, (slope, intercept) in enumerate(hull_lines):
+    x0 = hull_xs[i]
+    x1 = hull_xs[i + 1] if i + 1 < len(hull_xs) else 1.0
+    y0 = slope * x0 + intercept
+    y1 = slope * x1 + intercept
+    area += 0.5 * (y0 + y1) * (x1 - x0)
+  return float(min(1.0, max(0.5, area)))
+
+
+def _compute_auroc_upper_bound(
+    accountants: Sequence[dp_accounting.PrivacyAccountant],
+    epsilon_deltas: Sequence[FloatPair],
+) -> float:
+  """Computes a provable theoretical AUROC upper bound from supporting lines."""
+  finite_eps = [eps for eps, _ in epsilon_deltas if math.isfinite(eps)]
+  max_eps = min(_MAX_ENVELOPE_EPSILON, max(10.0, max(finite_eps, default=10.0)))
+  eps_grid = np.concatenate(
+      ([0.0], np.geomspace(1e-3, max_eps, _AUROC_EPSILON_GRID_SIZE))
+  )
+
+  pairs: list[FloatPair] = list(epsilon_deltas)
+  for eps in eps_grid:
+    eps_f = float(eps)
+    deltas = []
+    for acc in accountants:
+      try:
+        deltas.append(float(acc.get_delta(eps_f)))
+      except (dp_accounting.UnsupportedEventError, NotImplementedError):
+        continue
+    if deltas:
+      pairs.append((eps_f, min(deltas)))
+
+  lines: list[FloatPair] = [(0.0, 1.0)]
+  for eps, delta in pairs:
+    if not math.isfinite(eps) or eps < 0 or not 0.0 <= delta < 1.0:
+      continue
+    if eps <= _MAX_ENVELOPE_EPSILON:
+      exp_eps = math.exp(eps)
+      lines.append((exp_eps, delta))
+      exp_neg_eps = math.exp(-eps)
+      lines.append((exp_neg_eps, 1.0 - (1.0 - delta) * exp_neg_eps))
+
+  return _integrate_lower_envelope(lines)
