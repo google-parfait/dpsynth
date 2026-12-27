@@ -14,13 +14,17 @@
 
 """DatasetDescriptor for TFRecords."""
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from dpsynth.dataset_descriptors import dataset_descriptor
-import tensorflow as tf
 
 import glob
 glob_func = glob.glob
+
+if TYPE_CHECKING:
+  import tensorflow as tf
 
 
 class TFRecordConverter(dataset_descriptor.DataRecordConverter):
@@ -66,6 +70,8 @@ class TFRecordConverter(dataset_descriptor.DataRecordConverter):
     Returns:
       A tensorflow.Example record.
     """
+    import tensorflow as tf
+
     example = tf.train.Example()
     for attribute, value in zip(self._attributes.keys(), record):
       self._set_value(attribute, example, value)
@@ -118,6 +124,8 @@ def read_tfrecords_sample(
     path: str, sample_size: int = 1000
 ) -> list[tf.train.Example]:
   """Reads a sample of TFRecords from a file."""
+  import tensorflow as tf
+
   dataset = tf.data.TFRecordDataset(glob_func(path))  # pyrefly: ignore[bad-instantiation]
   return [
       tf.train.Example.FromString(record.numpy())
