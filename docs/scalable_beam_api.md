@@ -9,17 +9,17 @@ or when your need distributed processing, use the **Scalable Beam API**.
 
 This interface is built on top of `pipeline_dp.PipelineBackend`, allowing the
 mathematical synthesis transformations
-in [`pipeline_transformations/`](../pipeline_transformations/README.md)
+in [`pipeline_transformations/`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/pipeline_transformations/README.md)
 to run seamlessly on distributed computation engines
 like **Apache Beam**
 (or Apache Spark in open-source deployments).
 
 --------------------------------------------------------------------------------
 
-## Python API: `data_generation.generate`
+## Python API: `dpsynth.pipeline.generate`
 
 The core entry point for distributed pipeline execution is `generate()` located
-in [`dpsynth.data_generation`](../data_generation.py).
+in [`dpsynth.pipeline`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/pipeline/__init__.py).
 It operates directly on collections (such as Apache Beam `PCollection`s or
 standard Python iterables) and returns a distributed collection of synthetic
 tuples or records.
@@ -31,7 +31,7 @@ tuples or records.
 Before configuring the data generation job, you must build a `DatasetDescriptor`
 corresponding to your input data format. DPSynth provides dedicated builder
 utilities under
-the [`dataset_descriptors/`](../dataset_descriptors/README.md)
+the [`dataset_descriptors/`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/dataset_descriptors/README.md)
 module:
 
 ### 1. For CSV Datasets (`csv_descriptor.py`)
@@ -199,10 +199,10 @@ generate/sample additional synthetic records on-demand.
 DPSynth packs the Markov Random Field (`mbi.MarkovRandomField`) and the
 `DatasetDescriptor` into a single unified `SyntheticModel` Protocol Buffer
 representation defined
-in [`synthetic_model.proto`](../pipeline_transformations/synthetic_model.proto).
+in [`synthetic_model.proto`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/pipeline_transformations/synthetic_model.proto).
 
 If building a custom pipeline, use the unified helper functions
-in [`input_output.py`](../pipeline_transformations/input_output.py)
+in [`input_output.py`](https://github.com/google-parfait/dpsynth/blob/main/dpsynth/pipeline_transformations/input_output.py)
 to serialize and save the MRF and descriptor collections.
 
 --------------------------------------------------------------------------------
