@@ -216,7 +216,7 @@ def undiscretize(
 
   if attribute_domain.dtype == 'int':
     result = np.ceil(result)
-    if attribute_domain.clip_to_range or not np.isnan(sentinel):
+    if attribute_domain.clip_to_range or not np.isnan(sentinel):  # pyrefly: ignore[no-matching-overload]
       result = result.astype(int)
   return result
 

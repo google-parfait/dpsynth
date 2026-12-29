@@ -193,7 +193,7 @@ def create_discretize_transformation(
         f'bin_edges must be monotonically increasing, got {bin_edges}.'
     )
 
-  bin_edges = np.r_[
+  bin_edges = np.r_[  # pyrefly: ignore[bad-assignment]
       attribute_domain.min_value,
       bin_edges,
       attribute_domain.max_value,

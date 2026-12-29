@@ -200,7 +200,7 @@ def generate_synthetic_data_from_marginals(
 
     # Unmeasured attribute combinations are set to zero (via zero weights),
     # ensuring they do not contribute to the loss.
-    mask = np.isnan(noisy.values.flatten())
+    mask = np.isnan(noisy.values.flatten())  # pyrefly: ignore[no-matching-overload]
     weights = np.where(mask, 0.0, 1.0)
     answer = np.where(mask, 0.0, noisy.values.flatten())
 

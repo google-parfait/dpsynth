@@ -150,7 +150,7 @@ class TestDomain(parameterized.TestCase):
   def test_numerical_attribute_default_sentinel(self):
     attribute = dpsynth.NumericalAttribute(0, 10)
     self.assertIsNone(attribute.sentinel)
-    self.assertTrue(np.isnan(attribute.resolved_sentinel))
+    self.assertTrue(np.isnan(attribute.resolved_sentinel))  # pyrefly: ignore[no-matching-overload]
 
   def test_numerical_attribute_custom_sentinel(self):
     attribute = dpsynth.NumericalAttribute(0, 10, sentinel=-1)
